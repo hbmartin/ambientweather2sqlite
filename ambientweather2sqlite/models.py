@@ -1,4 +1,4 @@
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TypedDict
 
@@ -8,6 +8,7 @@ type ObservationValue = str | SensorValue
 type Observation = Mapping[str, ObservationValue]
 type LabelMap = dict[str, str]
 type ColumnUnitMap = dict[str, str]
+type IdentityVerifier = Callable[[str], str | None]
 type AggregationField = tuple[str, str, str]
 type AggregatedValue = str | int | float | None
 type AggregatedRow = dict[str, AggregatedValue]

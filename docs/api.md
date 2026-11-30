@@ -21,7 +21,7 @@ Returns current sensor readings fetched directly from the weather station, along
 
 Concurrent live requests wait for the host gate and each fetch a fresh page.
 There is no response cache, admission limit, shared-fetch response, or separate
-queue timeout. Waiting collector requests and collector metadata refreshes pass
+queue timeout. Waiting collector requests, metadata refreshes, and rediscovery probes pass
 queued API requests; an API request already in progress remains non-preemptible.
 Existing transport timeouts and retries, plus the shared one-second ARP command
 budget, still apply to that active request and can delay a waiting collector.

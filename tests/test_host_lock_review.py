@@ -456,9 +456,7 @@ class TestSignalContext(TestCase):
             patch(
                 "ambientweather2sqlite.daemon._configure_logging", return_value=logger
             ),
-            patch(
-                "ambientweather2sqlite.daemon.create_metadata", return_value=({}, {})
-            ),
+            patch("ambientweather2sqlite.daemon.fetch_metadata", return_value=None),
             patch("ambientweather2sqlite.daemon.Server", return_value=server),
             patch(
                 "ambientweather2sqlite.daemon._collect_forever",

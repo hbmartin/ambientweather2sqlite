@@ -21,10 +21,10 @@ from .receiver_state import (
 from .scanner import detect_local_subnet, probe_weather_station, scan_port80
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
     from pathlib import Path
 
-    from .models import AppConfig, RediscoveryConfig
+    from .models import AppConfig, IdentityVerifier, RediscoveryConfig
+    from .station_http import RequestPriority
 
 # Rescans sweep the subnet, so space them out even when the collection loop
 # is failing (and retrying) every few seconds.
@@ -46,7 +46,7 @@ def _host_ip(url: str) -> str | None:
     return host
 
 
-def _candidate_urls(subnet: str | None) -> list[str] | None:
+def _candidate_urls(subnet: str | None, priority: RequestPriority) -> list[str] | None:
     """Scan the subnet and return probe-confirmed station URLs, or None."""
     try:
         subnet = subnet or detect_local_subnet()
@@ -57,12 +57,18 @@ def _candidate_urls(subnet: str | None) -> list[str] | None:
         open_hosts = scan_port80(subnet)
     except (OSError, TypeError, ValueError):
         return None
-    return [url for ip in open_hosts if (url := probe_weather_station(ip))]
+    return [
+        url
+        for ip in open_hosts
+        if (url := probe_weather_station(ip, priority=priority))
+    ]
 
 
 def find_station_by_mac(
     mac_address: str | None,
     subnet: str | None = None,
+    *,
+    priority: RequestPriority = "normal",
 ) -> tuple[str, str | None] | None:
     """Scan the LAN and return (live_data_url, mac) for the matching station.
 
@@ -71,7 +77,7 @@ def find_station_by_mac(
     established the single-candidate heuristic applies. Once a MAC is known,
     only a positive identity match permits relocation.
     """
-    candidates = _candidate_urls(subnet)
+    candidates = _candidate_urls(subnet, priority)
     if not candidates:
         return None
 
@@ -149,18 +155,18 @@ class StationRediscovery:
         except (OSError,) as error:  # noqa: B013
             self.logger.warning("Cannot save receiver identity: %s", error)
 
-    def verify_identity(self, url: str) -> None:
+    def verify_identity(self, url: str) -> str | None:
         """Check the actual fetched URL against a snapshot of session identity."""
         with self._identity_lock:
             expected = self.mac_address
         if expected is None or (ip := _host_ip(url)) is None:
-            return
+            return None
         mac = get_mac_address(ip)
         with self._identity_lock:
             if mac == expected:
                 self._last_mismatch = None
             if mac is None or mac == expected:
-                return
+                return mac
             mismatch = (url, expected, mac)
             now = time.monotonic()
             if (
@@ -198,7 +204,7 @@ class StationRediscovery:
         return self._rescan()
 
     def _rescan(self) -> str | None:
-        found = find_station_by_mac(self.mac_address)
+        found = find_station_by_mac(self.mac_address, priority="collector")
         if found is None:
             self.logger.info(
                 "Rescan found no matching weather station; keeping %s",
@@ -260,7 +266,7 @@ def create_rediscovery(  # noqa: PLR0913
     )
 
 
-def identity_verifier(config: AppConfig) -> Callable[[str], None] | None:
+def identity_verifier(config: AppConfig) -> IdentityVerifier | None:
     """Build a read-only verifier; one-off commands own their diagnostics."""
     tracker = create_rediscovery(
         config.rediscovery,

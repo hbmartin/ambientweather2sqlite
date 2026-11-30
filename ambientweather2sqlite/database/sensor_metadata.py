@@ -14,25 +14,30 @@ from .identifiers import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Collection, Mapping
 
 
 def persist_sensor_metadata(
     database_path: str,
     labels: Mapping[str, str],
     column_to_unit: Mapping[str, str],
+    *,
+    sensor_names: Collection[str] = (),
 ) -> dict[str, str]:
     """Persist labels and units and return their physical column names."""
     with closing(_connect_database(database_path, read_only=False)) as conn:
         conn.execute("BEGIN IMMEDIATE")
         try:
-            resolved = _resolve_sensor_names(conn, labels)
+            resolved = _resolve_sensor_names(
+                conn, dict.fromkeys((*labels, *column_to_unit, *sorted(sensor_names)))
+            )
             conn.executemany(
                 f"UPDATE {_quote_identifier(_SENSOR_MAPPING_TABLE)} "
-                "SET label = ?, unit = ? WHERE raw_name = ?",
+                "SET label = COALESCE(?, label), unit = COALESCE(?, unit) "
+                "WHERE raw_name = ?",
                 (
-                    (label, column_to_unit.get(raw_name), raw_name)
-                    for raw_name, label in labels.items()
+                    (labels.get(raw_name), column_to_unit.get(raw_name), raw_name)
+                    for raw_name in dict.fromkeys((*labels, *column_to_unit))
                 ),
             )
             conn.commit()

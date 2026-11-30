@@ -10,7 +10,9 @@ class ReceiverIdentityMismatch(HTTPException):
         self.observed_mac = observed_mac
         super().__init__(
             f"Receiver identity mismatch at {url}: expected {expected_mac}, "
-            f"found {observed_mac}."
+            f"found {observed_mac}. If you intentionally replaced the receiver, "
+            "confirm its configured URL, stop collection, run "
+            "'aw2sqlite receiver reset --config PATH', then restart collection."
         )
 
 

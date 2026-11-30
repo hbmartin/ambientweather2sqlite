@@ -29,6 +29,7 @@ from .database import (
 from .database.metrics import query_latest_observation
 from .models import (
     HealthPayload,
+    IdentityVerifier,
     JsonResponse,
     QueryParams,
     build_daily_aggregated_payload,
@@ -59,7 +60,7 @@ def create_request_handler(  # noqa: C901
     db_path: str,
     auth_token: str | None = None,
     *,
-    verify_identity: Callable[[str], None] | None = None,
+    verify_identity: IdentityVerifier | None = None,
 ) -> type[BaseHTTPRequestHandler]:
     log_path = Path(db_path).parent / f"{Path(db_path).stem}_server.log"
 
@@ -372,7 +373,7 @@ class Server:
         host: str,
         auth_token: str | None = None,
         *,
-        verify_identity: Callable[[str], None] | None = None,
+        verify_identity: IdentityVerifier | None = None,
     ):
         with ExitStack() as cleanup:
             handler_class = create_request_handler(

@@ -13,8 +13,10 @@ from . import mureq
 from .http_validation import normalized_http_host
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator
+    from collections.abc import Generator
     from types import TracebackType
+
+    from .models import IdentityVerifier
 
 type RequestPriority = Literal["collector", "normal"]
 
@@ -110,7 +112,7 @@ def station_get(
     *,
     auto_retry: bool = False,
     timeout: float | None = None,
-    verify_identity: Callable[[str], None] | None = None,
+    verify_identity: IdentityVerifier | None = None,
     priority: RequestPriority = "normal",
 ) -> str:
     """Fetch and verify a fresh response under the normalized host's gate."""

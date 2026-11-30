@@ -29,6 +29,7 @@ from ambientweather2sqlite.database import (
 from ambientweather2sqlite.exceptions import ReceiverIdentityMismatch
 from ambientweather2sqlite.file_io import atomic_write_json
 from ambientweather2sqlite.metadata import create_metadata, metadata_path
+from ambientweather2sqlite.metadata_snapshot import MetadataSnapshot
 from ambientweather2sqlite.models import AlertConfig, MqttConfig, RediscoveryConfig
 from ambientweather2sqlite.receiver_state import (
     legacy_receiver_state_path,
@@ -271,7 +272,10 @@ class TestReceiverCollection(TestCase):
             self.mac.return_value = _MAC_B
             tracker.record_success()
             self.assertEqual(tracker.record_failure(), "http://192.0.2.30/livedata.htm")
-        self.assertEqual(find.call_args_list, [call(None), call(_MAC_B)])
+        self.assertEqual(
+            find.call_args_list,
+            [call(None, priority="collector"), call(_MAC_B, priority="collector")],
+        )
         self.assertFalse(receiver_state_path(self.database).exists())
 
     def test_mismatch_never_stores_publishes_or_records_success(self):
@@ -313,7 +317,7 @@ class TestReceiverCollection(TestCase):
         insert.assert_not_called()
         publish.assert_not_called()
         emit.assert_not_called()
-        find.assert_called_once_with(_MAC_A)
+        find.assert_called_once_with(_MAC_A, priority="collector")
         self.assertEqual(tracker.consecutive_failures, 3)
         self.assertEqual(notifier.consecutive_failures, 3)
         self.assertEqual(self.mac.call_count, 3)
@@ -436,8 +440,10 @@ class TestReceiverCollection(TestCase):
                 return_value=(_B, _MAC_A),
             ),
             patch(
-                "ambientweather2sqlite.daemon.create_metadata",
-                return_value=({"outTemp": "New label"}, {"outTemp": "new"}),
+                "ambientweather2sqlite.daemon.fetch_metadata",
+                return_value=MetadataSnapshot(
+                    {"outTemp": "New label"}, {"outTemp": "new"}
+                ),
             ) as metadata,
             patch("ambientweather2sqlite.daemon._publish_discovery") as discovery,
             patch(
@@ -459,11 +465,12 @@ class TestReceiverCollection(TestCase):
                 interactive=False,
             )
         self.assertEqual(self._rows(), [(1.0,), (72.5,), (72.5,)])
-        self.assertEqual(labels, {"outTemp": "New label"})
+        self.assertEqual(labels, {"outTemp": "New label (new)"})
         self.assertEqual(units, {"outTemp": "new"})
         metadata.assert_called_once_with(
             self.database,
             _B,
+            previous=MetadataSnapshot(sensor_names={"outTemp"}),
             verify_identity=tracker.verify_identity,
             expected_sensor_names={"outTemp"},
             on_error=self.logger.info,
@@ -484,7 +491,7 @@ class TestReceiverCollection(TestCase):
         def refresh(_db, url, names, units, *_args, **_kwargs: object) -> bool:
             attempts.append(url)
             if len(attempts) == 1:
-                self.assertEqual(names, {"outTemp": "Old label"})
+                self.assertEqual(names, {"outTemp": "Old label (old)"})
                 self.assertEqual(units, {"outTemp": "old"})
             names["outTemp"] = "New label"
             return len(attempts) == expected_refreshes
@@ -518,6 +525,13 @@ class TestReceiverCollection(TestCase):
                 60,
                 rediscovery=tracker,
                 interactive=False,
+                metadata_snapshot=MetadataSnapshot(
+                    {"outTemp": "Old label"},
+                    {"outTemp": "old"},
+                    {"outTemp"},
+                    {"outTemp": _MAC_A},
+                    {"outTemp": _MAC_A},
+                ),
             )
         self.assertEqual(attempts, [_B, _B])
         self.assertEqual(len(self._rows()), 3)

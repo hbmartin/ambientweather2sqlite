@@ -23,11 +23,13 @@ from .alerts import AlertNotifier
 from .database import insert_observation
 from .exceptions import InvalidTimestampError, ReceiverIdentityMismatch
 from .ha_discovery import build_discovery_messages
-from .metadata import create_metadata
+from .metadata import fetch_metadata
 from .metadata_refresh import MetadataRefreshState
+from .metadata_snapshot import MetadataSnapshot
 from .models import (
     AlertConfig,
     ColumnUnitMap,
+    IdentityVerifier,
     LabelMap,
     LiveData,
     MqttConfig,
@@ -161,7 +163,7 @@ def _sigterm_handler(logger: logging.Logger | None = None) -> Generator[None]:
 
 
 def fetch_once(
-    live_data_url: str, *, verify_identity: Callable[[str], None] | None = None
+    live_data_url: str, *, verify_identity: IdentityVerifier | None = None
 ) -> None:
     """Fetch a single observation and print it without writing to the DB."""
     try:
@@ -275,36 +277,27 @@ def _refresh_metadata(  # noqa: PLR0913
     mqtt_config: MqttConfig | None,
     *,
     observed_sensor_names: Iterable[str] = (),
-    verify_identity: Callable[[str], None] | None = None,
+    verify_identity: IdentityVerifier | None = None,
+    metadata_state: MetadataRefreshState | None = None,
 ) -> bool:
     """Refresh persisted metadata and discovery state after schema changes."""
-    observed_names = set(observed_sensor_names)
+    state = metadata_state or MetadataRefreshState(labels, column_to_unit)
     try:
-        refreshed_labels, refreshed_units = create_metadata(
+        snapshot = fetch_metadata(
             database_path,
             live_data_url,
+            previous=state.snapshot,
             verify_identity=verify_identity,
-            expected_sensor_names=observed_names,
+            expected_sensor_names=set(observed_sensor_names),
             on_error=logger.info,
             priority="collector",
         )
-    except (HTTPException, TimeoutError, sqlite3.Error, OSError) as e:
-        logger.info("Metadata refresh failed: %s", e)
+    except (HTTPException, TimeoutError, sqlite3.Error, OSError) as error:
+        logger.info("Metadata refresh failed: %s", error)
         return False
-    if not refreshed_labels:
+    if snapshot is None:
         return False
-    unresolved_sensor_names = observed_names - refreshed_labels.keys()
-    if unresolved_sensor_names:
-        logger.info(
-            "Metadata refresh incomplete; unresolved sensors: %s",
-            ", ".join(sorted(unresolved_sensor_names)),
-        )
-        return False
-
-    labels.clear()
-    labels.update(refreshed_labels)
-    column_to_unit.clear()
-    column_to_unit.update(refreshed_units)
+    state.apply(snapshot)
     _publish_discovery(logger, mqtt_config, labels, column_to_unit)
     return True
 
@@ -421,7 +414,7 @@ def _fetch_receiver_page(
     logger: logging.Logger,
     *,
     interactive: bool,
-    verify_identity: Callable[[str], None] | None = None,
+    verify_identity: IdentityVerifier | None = None,
 ) -> tuple[str, LiveData, int]:
     """Fetch and parse a page, retaining the diagnostic for each failure kind."""
     try:
@@ -470,7 +463,7 @@ def _collection_page(
     logger: logging.Logger,
     *,
     interactive: bool,
-    verify_identity: Callable[[str], None] | None,
+    verify_identity: IdentityVerifier | None,
 ) -> tuple[str, LiveData, int, str | None]:
     """Keep identity rejection distinct from ordinary request failures."""
     try:
@@ -507,6 +500,7 @@ def _collect_forever(  # noqa: PLR0913
     *,
     on_url_change: Callable[[str], None] | None = None,
     interactive: bool = True,
+    metadata_snapshot: MetadataSnapshot | None = None,
 ) -> None:
     """Fetch, print, store, and publish observations until interrupted."""
     remove_newlines = 0
@@ -515,7 +509,7 @@ def _collect_forever(  # noqa: PLR0913
     previous_station_time: str | None = None
     previous_live_data: LiveData | None = None
     verify_identity = rediscovery.verify_identity if rediscovery is not None else None
-    metadata = MetadataRefreshState(labels, column_to_unit)
+    metadata = MetadataRefreshState(labels, column_to_unit, snapshot=metadata_snapshot)
 
     def refresh_metadata(names: set[str], url: str | None = None) -> bool:
         return _refresh_metadata(
@@ -527,6 +521,7 @@ def _collect_forever(  # noqa: PLR0913
             mqtt_config,
             observed_sensor_names=names,
             verify_identity=verify_identity,
+            metadata_state=metadata,
         )
 
     def apply_relocation(new_url: str) -> None:
@@ -536,7 +531,9 @@ def _collect_forever(  # noqa: PLR0913
         if on_url_change is not None:
             on_url_change(new_url)
         metadata.relocate(
-            verified=rediscovery is not None and rediscovery.relocation_verified
+            verified_mac=rediscovery.mac_address
+            if rediscovery is not None and rediscovery.relocation_verified
+            else None
         )
         metadata.refresh_if_due(
             collection_attempt,
@@ -688,8 +685,9 @@ def _serve_station(  # noqa: PLR0913
         migrate_legacy=True,
     )
     verify_identity = rediscovery.verify_identity if rediscovery is not None else None
+    snapshot = None
     try:
-        labels, column_to_unit = create_metadata(
+        snapshot = fetch_metadata(
             database_path,
             live_data_url,
             verify_identity=verify_identity,
@@ -698,10 +696,13 @@ def _serve_station(  # noqa: PLR0913
         )
     except (HTTPException, TimeoutError, sqlite3.Error, OSError) as e:
         logger.info("%s\n%s", type(e).__name__, e)
+    if snapshot is None:
         _status(
             "Startup metadata unavailable; collection will retry",
             interactive=interactive,
         )
+    else:
+        labels, column_to_unit = snapshot.display_labels(), dict(snapshot.units)
 
     _publish_discovery(logger, mqtt_config, labels, column_to_unit)
 
@@ -739,6 +740,7 @@ def _serve_station(  # noqa: PLR0913
             rediscovery,
             on_url_change=_apply_relocated_url,
             interactive=interactive,
+            metadata_snapshot=snapshot,
         )
     finally:
         if server is not None:
