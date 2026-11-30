@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import logging
 import time
 from dataclasses import dataclass, field
 from threading import Lock
@@ -20,10 +21,10 @@ from .receiver_state import (
 from .scanner import detect_local_subnet, probe_weather_station, scan_port80
 
 if TYPE_CHECKING:
-    import logging
+    from collections.abc import Callable
     from pathlib import Path
 
-    from .models import RediscoveryConfig
+    from .models import AppConfig, RediscoveryConfig
 
 # Rescans sweep the subnet, so space them out even when the collection loop
 # is failing (and retrying) every few seconds.
@@ -40,7 +41,7 @@ def _host_ip(url: str) -> str | None:
         return None
     try:
         ipaddress.ip_address(host)
-    except ValueError:
+    except (ValueError,):  # noqa: B013
         return None
     return host
 
@@ -109,6 +110,9 @@ class StationRediscovery:
     consecutive_failures: int = 0
     state_path: Path | None = None
     legacy_state_path: Path | None = None
+    migrate_legacy: bool = False
+    log_mismatches: bool = True
+    relocation_verified: bool = field(default=False, init=False)
     _last_scan: float = field(default=float("-inf"), init=False)
     _configured_url: str = field(init=False)
     _temporary_identity: bool = field(default=False, init=False)
@@ -126,6 +130,7 @@ class StationRediscovery:
             self._configured_url,
             self.logger,
             legacy_path=self.legacy_state_path,
+            migrate_legacy=self.migrate_legacy,
         )
         if self.mac_address is not None:
             self.logger.info("Restored receiver identity %s", self.mac_address)
@@ -162,7 +167,8 @@ class StationRediscovery:
                 mismatch != self._last_mismatch
                 or now - self._last_mismatch_warning >= _RESCAN_COOLDOWN_SECONDS
             ):
-                self.logger.warning("%s", ReceiverIdentityMismatch(*mismatch))
+                if self.log_mismatches:
+                    self.logger.warning("%s", ReceiverIdentityMismatch(*mismatch))
                 self._last_mismatch_warning = now
             self._last_mismatch = mismatch
         raise ReceiverIdentityMismatch(*mismatch)
@@ -219,6 +225,9 @@ class StationRediscovery:
             matched_by,
         )
         with self._identity_lock:
+            self.relocation_verified = (
+                self.mac_address is not None and self.mac_address == new_mac
+            )
             if self.mac_address is None:
                 self._temporary_identity = True
             self.current_url = new_url
@@ -228,11 +237,14 @@ class StationRediscovery:
         return new_url
 
 
-def create_rediscovery(
+def create_rediscovery(  # noqa: PLR0913
     config: RediscoveryConfig,
     url: str,
     database_path: str,
     logger: logging.Logger,
+    *,
+    migrate_legacy: bool = False,
+    log_mismatches: bool = True,
 ) -> StationRediscovery | None:
     """Load a database's identity only when rediscovery is enabled."""
     if not config.enabled:
@@ -243,4 +255,18 @@ def create_rediscovery(
         logger,
         state_path=receiver_state_path(database_path),
         legacy_state_path=legacy_receiver_state_path(database_path),
+        migrate_legacy=migrate_legacy,
+        log_mismatches=log_mismatches,
     )
+
+
+def identity_verifier(config: AppConfig) -> Callable[[str], None] | None:
+    """Build a read-only verifier; one-off commands own their diagnostics."""
+    tracker = create_rediscovery(
+        config.rediscovery,
+        config.live_data_url,
+        config.database_path,
+        logging.getLogger("ambientweather2sqlite"),
+        log_mismatches=False,
+    )
+    return tracker.verify_identity if tracker is not None else None

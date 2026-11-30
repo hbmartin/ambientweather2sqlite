@@ -18,6 +18,8 @@ _NEIGHBOR_COMMANDS: tuple[tuple[str, ...], ...] = (
 )
 _PROC_NET_ARP = Path("/proc/net/arp")
 _COMMAND_TIMEOUT_SECONDS = 1
+_ATF_COM = 0x2
+_ARP_COLUMNS = 6
 
 
 def normalize_mac(raw: str) -> str | None:
@@ -81,8 +83,14 @@ def _mac_from_proc_net_arp(ip: str) -> str | None:
         return None
     for line in lines[1:]:  # first line is the column header
         columns = line.split()
-        if len(columns) >= 4 and columns[0] == ip:  # noqa: PLR2004
-            return _mac_from_output(columns[3])
+        if len(columns) < _ARP_COLUMNS or columns[0] != ip:
+            continue
+        try:
+            complete = int(columns[2], 0) & _ATF_COM
+        except (ValueError,):  # noqa: B013
+            continue
+        if complete and (mac := normalize_mac(columns[3])):
+            return mac
     return None
 
 
@@ -98,7 +106,7 @@ def get_mac_address(ip: str) -> str | None:
     for template in _available_commands():
         if (remaining := deadline - time.monotonic()) <= 0:
             break
-        command = [part.format(ip=ip) for part in template]
+        command = [template[0], *(part.replace("{ip}", ip) for part in template[1:])]
         if mac := _mac_from_command(command, remaining):
             return mac
     return None

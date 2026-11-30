@@ -21,7 +21,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from ambientweather2sqlite.alerts import AlertNotifier
-from ambientweather2sqlite.daemon import _collect_forever, start_daemon
+from ambientweather2sqlite.daemon import _collect_forever, _StoreResult, start_daemon
 from ambientweather2sqlite.database import (
     create_database_if_not_exists,
     insert_observation,
@@ -448,7 +448,11 @@ class TestReachabilityTransitions(TestCase):
             patch("ambientweather2sqlite.station_http.mureq.get", return_value=_PAGE),
             patch(
                 "ambientweather2sqlite.daemon._store_observation",
-                side_effect=[True, False, False],
+                side_effect=[
+                    _StoreResult(stored=True),
+                    _StoreResult(stored=False),
+                    _StoreResult(stored=False),
+                ],
             ),
             patch(
                 "ambientweather2sqlite.daemon._is_stale_observation", return_value=False
@@ -462,7 +466,15 @@ class TestReachabilityTransitions(TestCase):
             patch("ambientweather2sqlite.daemon.clear_lines") as clear,
             self.assertRaises(KeyboardInterrupt),
         ):
-            _collect_forever(_STATION_URL, self.database, {}, {}, self.logger, None, 60)
+            _collect_forever(
+                _STATION_URL,
+                self.database,
+                {"outTemp": "Temperature"},
+                {},
+                self.logger,
+                None,
+                60,
+            )
         self.assertEqual([call.args[0] for call in clear.call_args_list], [0, 8, 0])
 
     @given(st.lists(st.booleans(), min_size=1, max_size=30))

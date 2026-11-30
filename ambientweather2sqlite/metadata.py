@@ -10,13 +10,15 @@ from ambientweather2sqlite.database import (
     persist_sensor_metadata,
     query_sensor_metadata,
 )
+from ambientweather2sqlite.exceptions import ReceiverIdentityMismatch
 from ambientweather2sqlite.station_http import station_get
 from ambientweather2sqlite.units_mapping import units_for_columns
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Collection
 
     from ambientweather2sqlite.models import ColumnUnitMap, LabelMap
+    from ambientweather2sqlite.station_http import RequestPriority
 
 from .file_io import atomic_write_json
 
@@ -102,29 +104,48 @@ def write_metadata_from_database(
     )
 
 
-def create_metadata(
+def create_metadata(  # noqa: PLR0913
     database_path: str,
     live_data_url: str,
     *,
     verify_identity: Callable[[str], None] | None = None,
+    expected_sensor_names: Collection[str] = (),
+    on_error: Callable[[str], None] | None = None,
+    priority: RequestPriority = "normal",
 ) -> tuple[LabelMap, ColumnUnitMap]:
     try:
         labels = extract_labels(
-            station_get(live_data_url, auto_retry=True, verify_identity=verify_identity)
+            station_get(
+                live_data_url,
+                auto_retry=True,
+                verify_identity=verify_identity,
+                priority=priority,
+            )
         )
         units = extract_units(
             station_get(
                 urljoin(live_data_url, "station.htm"),
                 auto_retry=True,
                 verify_identity=verify_identity,
+                priority=priority,
             ),
         )
         labels_with_units, column_to_unit = units_for_columns(labels, units)
+    except (ReceiverIdentityMismatch,):
+        raise
     except (HTTPException, TimeoutError) as e:
-        print(f"Error fetching metadata labels: {e}")
+        if on_error is not None:
+            on_error(f"Error fetching metadata labels: {e}")
         return {}, {}
-    if not labels:
-        print("Error fetching metadata labels: parsed 0 sensor labels")
+    missing = set(expected_sensor_names) - labels.keys()
+    if not labels or missing:
+        if on_error is not None:
+            on_error(
+                "Metadata incomplete; missing sensor labels: "
+                + ", ".join(sorted(missing))
+                if missing
+                else "Error fetching metadata labels: parsed 0 sensor labels"
+            )
         return {}, {}
 
     persist_sensor_metadata(database_path, labels, column_to_unit)
