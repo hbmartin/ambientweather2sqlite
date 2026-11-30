@@ -484,11 +484,18 @@ A restart returns to the configured URL and can learn its receiver instead.
 Saved identity is loaded before startup metadata fetching. Collection, both
 metadata requests, online `aw2sqlite metadata`/`once`, and the live API check the
 actual fetched address before using a response. A readable different MAC causes
-the response to be rejected. The live `/` endpoint returns `503` with a JSON
-`error` instead of that receiver's readings or labels. Database-backed endpoints,
-including `/health`, continue independently. Relocation refreshes labels, units,
-and MQTT discovery even when sensor fields have not changed; failed metadata
-refreshes retry every ten collection cycles.
+the response to be rejected. The live `/` endpoint returns `503` with
+`{"error": "Receiver identity mismatch"}` instead of receiver readings, labels,
+internal URLs, or MAC addresses. Database-backed endpoints,
+including `/health`, continue independently. Relocation immediately refreshes
+labels, units, and MQTT discovery even when sensor fields have not changed. A
+positive match to the existing MAC retains the last known labels and units if
+refresh fails; an unverified fallback clears the old source's in-memory metadata.
+Both metadata responses must be accepted and cover the latest observed sensor
+names before refreshed metadata is persisted or applied. New columns also trigger
+an immediate refresh. Stale or incomplete metadata otherwise retries on accepted
+collection attempts divisible by ten, including unchanged pages, with at most
+one refresh attempt per cycle.
 
 Missing MAC information at the current address still permits valid pages to be
 used. This preserves collection when neighbor-cache access is unavailable, but
@@ -497,12 +504,25 @@ networks may not expose the receiver's MAC; use a deployment with LAN neighbor
 visibility for verified relocation, or explicitly update the configured URL.
 Linux reads `/proc/net/arp` first. Platform-appropriate commands share a one-second
 lookup timeout budget, and successful MAC results are not cached across polls.
+Incomplete or malformed `/proc/net/arp` entries are ignored. Resolved executable
+paths are passed literally, including directory names containing braces.
+
+Receiver fetches, retries, and identity verification share a per-host gate.
+Waiting collector requests, including collector metadata refreshes, take priority
+over queued live API requests; each priority class is served in arrival order.
+An API request already in progress is not interrupted, so its HTTP timeout/retry
+and verification time can still delay collection. The API continues to fetch a
+fresh response for every request without a response cache or shared fetch.
 Identity checking and persistence are disabled when rediscovery is disabled.
 
 A mismatch counts toward offline/rediscovery thresholds and does not reset
 failure counters. Each rejected cycle displays its reason; warnings are logged
 on the first mismatch, when its details change, and at most every five minutes
-while unchanged. A verified match clears mismatch diagnostics.
+while unchanged. A verified match clears mismatch diagnostics. Interactive
+status lines are compact and bounded by terminal width; full mismatch and
+metadata diagnostics remain in the daemon log. Wrapped observation rows are
+counted when clearing the display. Captured output remains append-only.
+One-off commands report a mismatch once, without promising automatic rediscovery.
 
 After replacing a receiver or deliberately changing its MAC, stop the collector,
 confirm the configured URL selects the intended receiver, then run:
@@ -517,8 +537,15 @@ safe to repeat when no identity exists. It removes identity state, not database
 observations or configuration. Stop collection first because a running process
 retains its identity in memory.
 
-On upgrade, a matching legacy `<database-stem>.receiver.json` is migrated to the
-new filename after the new file is durably written. An existing new-format file
+On collector startup, a matching legacy `<database-stem>.receiver.json` is
+migrated to the new filename after the new file is durably written. `once` and
+online `metadata` read identity without migrating, rewriting, or deleting its
+files; offline metadata regeneration does not load identity. Only collection
+startup enables automatic migration, under the collector's account. Identity
+files remain owner-only; no ownership changes are performed. If an older
+one-off command run under another account created an unreadable file, stop
+collection and reset identity under the collector's account, repairing filesystem
+permissions separately if required. An existing new-format file
 takes precedence. Legacy identities are preserved because their learning origin
 cannot be reconstructed; if an older version learned the wrong receiver through
 fallback, use the reset procedure. Reset also removes matching legacy state so

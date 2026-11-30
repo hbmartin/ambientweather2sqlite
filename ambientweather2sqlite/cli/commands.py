@@ -1,6 +1,5 @@
 import argparse
 import json
-import logging
 import sqlite3
 import sys
 import tomllib
@@ -24,7 +23,7 @@ from ambientweather2sqlite.database import (
     query_db_metrics,
     query_observation_gaps,
 )
-from ambientweather2sqlite.exceptions import Aw2SqliteError
+from ambientweather2sqlite.exceptions import Aw2SqliteError, ReceiverIdentityMismatch
 from ambientweather2sqlite.metadata import (
     create_metadata,
     metadata_path,
@@ -32,7 +31,7 @@ from ambientweather2sqlite.metadata import (
 )
 from ambientweather2sqlite.models import AppConfig
 from ambientweather2sqlite.receiver_state import reset_receiver_identity
-from ambientweather2sqlite.rediscovery import create_rediscovery
+from ambientweather2sqlite.rediscovery import identity_verifier
 
 from .parser import parse_args
 
@@ -109,15 +108,9 @@ def _cmd_config(args: argparse.Namespace) -> None:
 def _cmd_once(args: argparse.Namespace) -> None:
     config_path = _resolve_config(args)
     config = _load_config_or_exit(config_path)
-    tracker = create_rediscovery(
-        config.rediscovery,
-        config.live_data_url,
-        config.database_path,
-        logging.getLogger("ambientweather2sqlite"),
-    )
     fetch_once(
         config.live_data_url,
-        verify_identity=tracker.verify_identity if tracker is not None else None,
+        verify_identity=identity_verifier(config),
     )
 
 
@@ -219,21 +212,20 @@ def _cmd_metadata(args: argparse.Namespace) -> None:
                 print("Metadata refresh failed", file=sys.stderr)
                 sys.exit(1)
         else:
-            tracker = create_rediscovery(
-                config.rediscovery,
-                config.live_data_url,
-                config.database_path,
-                logging.getLogger("ambientweather2sqlite"),
-            )
-            labels, _ = create_metadata(
-                config.database_path,
-                config.live_data_url,
-                verify_identity=tracker.verify_identity
-                if tracker is not None
-                else None,
-            )
+            errors: list[str] = []
+            try:
+                labels, _ = create_metadata(
+                    config.database_path,
+                    config.live_data_url,
+                    verify_identity=identity_verifier(config),
+                    on_error=errors.append,
+                )
+            except (ReceiverIdentityMismatch,) as error:  # noqa: B013
+                print(f"Metadata refresh failed: {error}", file=sys.stderr)
+                sys.exit(1)
             if not labels:
-                print("Metadata refresh failed", file=sys.stderr)
+                detail = f": {errors[-1]}" if errors else ""
+                print(f"Metadata refresh failed{detail}", file=sys.stderr)
                 sys.exit(1)
             path = metadata_path(config.database_path)
     print(f"Metadata written to {path}")

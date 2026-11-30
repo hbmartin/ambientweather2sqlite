@@ -601,6 +601,7 @@ class TestMainMetadata(TestCase):
             "weather.db",
             "http://127.0.0.1/livedata.htm",
             verify_identity=ANY,
+            on_error=ANY,
         )
         mock_metadata_path.assert_called_once_with("weather.db")
         mock_print.assert_called_once_with(f"Metadata written to {sidecar_path}")
@@ -737,6 +738,7 @@ class TestMainMetadata(TestCase):
             "weather.db",
             "http://127.0.0.1/livedata.htm",
             verify_identity=ANY,
+            on_error=ANY,
         )
         mock_print.assert_called_once_with("Metadata refresh failed", file=sys.stderr)
 

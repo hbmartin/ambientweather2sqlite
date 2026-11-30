@@ -148,8 +148,8 @@ def create_request_handler(  # noqa: C901
                     auto_retry=True,
                     verify_identity=verify_identity,
                 )
-            except (ReceiverIdentityMismatch,) as error:  # noqa: B013
-                self._send_json(build_error_payload(str(error)), 503)
+            except (ReceiverIdentityMismatch,):  # noqa: B013
+                self._send_json(build_error_payload("Receiver identity mismatch"), 503)
                 return
             except Exception as e:  # noqa: BLE001
                 self.log_message("%s\n%s", type(e).__name__, str(e))

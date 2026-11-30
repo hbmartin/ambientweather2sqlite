@@ -26,6 +26,7 @@ from ambientweather2sqlite.daemon import (
 )
 from ambientweather2sqlite.database import create_database_if_not_exists
 from ambientweather2sqlite.exceptions import InvalidTimestampError
+from ambientweather2sqlite.metadata_refresh import MetadataRefreshState
 from ambientweather2sqlite.models import AlertConfig, MqttConfig, RediscoveryConfig
 from tests.thread_helpers import run_worker
 
@@ -55,63 +56,37 @@ class TestDaemonHelpers(TestCase):
         mock_insert.side_effect = InvalidTimestampError("not-a-timestamp")
         logger = Mock()
 
-        _store_observation(
-            "weather.db",
-            "http://127.0.0.1/livedata.htm",
-            {"ts": "not-a-timestamp", "outTemp": 72.0},
-            {"outTemp": "Outdoor Temperature"},
-            {},
-            logger,
-            None,
+        result = _store_observation(
+            "weather.db", {"ts": "not-a-timestamp", "outTemp": 72.0}, logger
         )
-
+        self.assertFalse(result.stored)
+        self.assertEqual(result.added_sensor_names, ())
         logger.warning.assert_called_once()
 
-    @patch("ambientweather2sqlite.daemon._refresh_metadata")
-    @patch("ambientweather2sqlite.daemon.insert_observation", return_value=[])
-    def test_store_observation_retries_missing_metadata_periodically(
-        self,
-        mock_insert: Mock,
-        mock_refresh: Mock,
-    ) -> None:
-        for collection_attempt in (1, 9, 10, 11, 20):
-            _store_observation(
-                "weather.db",
-                "http://127.0.0.1/livedata.htm",
-                {"outTemp": 72.0},
-                {},
-                {},
-                Mock(),
-                None,
-                collection_attempt=collection_attempt,
-            )
+    def test_metadata_coordinator_retries_missing_metadata_periodically(self) -> None:
+        state = MetadataRefreshState({}, {})
+        refresh = Mock(return_value=False)
+        for cycle in (1, 9, 10, 11, 20):
+            state.observe({"outTemp": 72.0})
+            state.refresh_if_due(cycle, refresh)
+        self.assertEqual(refresh.call_count, 2)
+        self.assertTrue(state.stale)
 
-        self.assertEqual(mock_refresh.call_count, 2)
-        self.assertEqual(mock_insert.call_count, 5)
-
-    @patch("ambientweather2sqlite.daemon._refresh_metadata")
     @patch(
-        "ambientweather2sqlite.daemon.insert_observation",
-        return_value=["newSensor"],
+        "ambientweather2sqlite.daemon.insert_observation", return_value=["newSensor"]
     )
-    def test_store_observation_refreshes_immediately_after_schema_change(
-        self,
-        mock_insert: Mock,
-        mock_refresh: Mock,
+    def test_store_reports_schema_change_for_immediate_refresh(
+        self, insert: Mock
     ) -> None:
-        _store_observation(
-            "weather.db",
-            "http://127.0.0.1/livedata.htm",
-            {"newSensor": 1.0},
-            {},
-            {},
-            Mock(),
-            None,
-            collection_attempt=1,
-        )
-
-        mock_refresh.assert_called_once()
-        mock_insert.assert_called_once()
+        result = _store_observation("weather.db", {"newSensor": 1.0}, Mock())
+        self.assertTrue(result.stored)
+        self.assertEqual(result.added_sensor_names, ("newSensor",))
+        state = MetadataRefreshState({}, {})
+        state.observe({"newSensor": 1.0})
+        refresh = Mock(return_value=False)
+        state.refresh_if_due(1, refresh, force=bool(result.added_sensor_names))
+        refresh.assert_called_once_with({"newSensor"})
+        insert.assert_called_once_with("weather.db", {"newSensor": 1.0})
 
     def test_clear_lines_prints_escape_sequence_for_each_line(self):
         with patch("builtins.print") as mock_print:
@@ -494,7 +469,7 @@ class TestDaemonAlerts(TestCase):
                 )
 
         self.assertEqual(exc.exception.code, 0)
-        notifier.record_failure.assert_called_once_with()
+        notifier.record_failure.assert_called_once_with(reason=None)
         notifier.record_success.assert_not_called()
 
     def test_start_daemon_records_success_after_fetch(self):
@@ -815,6 +790,8 @@ class TestStartDaemon(TestCase):
             database_path,
             "http://127.0.0.1/livedata.htm",
             verify_identity=ANY,
+            on_error=logger.info,
+            priority="collector",
         )
         mock_server.assert_called_once_with(
             "http://127.0.0.1/livedata.htm",
@@ -972,7 +949,7 @@ class TestStartDaemon(TestCase):
         server.shutdown.assert_called_once_with()
         mock_insert.assert_not_called()
         self.assertIn(
-            call("Error fetching metadata: metadata down"),
+            call("Startup metadata unavailable; collection will retry"),
             mock_print.call_args_list,
         )
         self.assertIn(

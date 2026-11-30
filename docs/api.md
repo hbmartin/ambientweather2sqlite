@@ -1,6 +1,6 @@
 # HTTP JSON API
 
-When a port is configured, the daemon serves HTTP requests concurrently on background threads with CORS enabled (`Access-Control-Allow-Origin: *`). Server requests are logged to `<database_stem>_server.log`. Live receiver requests to `GET /` serialize by normalized hostname or IP address, including retries. Lock selection performs no DNS lookup, and hostname/IP aliases do not share a lock. SQLite-only requests such as `/health` and `/metrics` can proceed while those live requests are blocked.
+When a port is configured, the daemon serves HTTP requests concurrently on background threads with CORS enabled (`Access-Control-Allow-Origin: *`). Server requests are logged to `<database_stem>_server.log`. Live receiver requests to `GET /` serialize by normalized hostname or IP address, including retries and identity verification. Waiting collector requests take priority over queued API requests, with arrival-order service within each priority class. Lock selection performs no DNS lookup, and hostname/IP aliases do not share a lock. SQLite-only requests such as `/health` and `/metrics` can proceed while those live requests are blocked.
 
 The server binds to `localhost` by default; set `host` in the config (or pass `--host`) to bind another address, e.g. `0.0.0.0` to serve the local network. When exposing the server, set `auth_token` in the config - every request must then send an `Authorization: Bearer <token>` header or it is rejected with `401`.
 
@@ -19,9 +19,17 @@ The server binds to `localhost` by default; set `host` in the config (or pass `-
 
 Returns current sensor readings fetched directly from the weather station, along with human-readable labels.
 
-Concurrent live requests wait for the host lock and each fetch a page. There is
-no admission limit, shared-fetch response, or separate queue timeout. Existing
-transport timeouts and retry behavior apply after acquiring the lock; DNS
+Concurrent live requests wait for the host gate and each fetch a fresh page.
+There is no response cache, admission limit, shared-fetch response, or separate
+queue timeout. Waiting collector requests and collector metadata refreshes pass
+queued API requests; an API request already in progress remains non-preemptible.
+Existing transport timeouts and retries, plus the shared one-second ARP command
+budget, still apply to that active request and can delay a waiting collector.
+Identity verification runs before the response body is released to consumers.
+A readable receiver identity mismatch returns HTTP `503` with exactly
+`{"error": "Receiver identity mismatch"}`; internal receiver URLs and MAC addresses
+are excluded from the response. Authentication and CORS behavior are unchanged.
+Existing transport timeouts and retry behavior apply after acquiring the gate; DNS
 resolution remains the transport's responsibility. Configuration loading rejects
 structurally malformed `live_data_url` and `alerts.webhook_url` values before
 startup without DNS or network requests. HTTP/HTTPS schemes are case-insensitive.

@@ -4,7 +4,10 @@ import time
 from pathlib import Path
 from typing import Never
 from unittest import TestCase
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
+
+from hypothesis import given
+from hypothesis import strategies as st
 
 from ambientweather2sqlite.arp import (
     _available_commands,
@@ -185,6 +188,58 @@ class TestGetMacAddress(TestCase):
         ):
             self.assertEqual(get_mac_address("192.168.0.99"), "aa:bb:cc:dd:ee:ff")
         run.assert_not_called()
+
+    @given(st.sampled_from(("{weather}", "weather}", "weather{", "{}", "{ip}")))
+    def test_executable_paths_are_literal(self, directory):
+        path = f"/tmp/{directory}/ip"
+        with (
+            patch(
+                "ambientweather2sqlite.arp._available_commands",
+                return_value=((path, "neigh", "show", "{ip}"),),
+            ),
+            patch(
+                "ambientweather2sqlite.arp._mac_from_command",
+                return_value="aa:bb:cc:dd:ee:ff",
+            ) as command,
+        ):
+            self.assertEqual(get_mac_address("192.0.2.10"), "aa:bb:cc:dd:ee:ff")
+        command.assert_called_once_with([path, "neigh", "show", "192.0.2.10"], ANY)
+
+    def test_invalid_proc_entries_do_not_override_command_evidence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            proc = Path(directory) / "arp"
+            for flags, mac in (
+                ("0x0", "aa:bb:cc:dd:ee:01"),
+                ("0x4", "aa:bb:cc:dd:ee:01"),
+                ("bad", "aa:bb:cc:dd:ee:01"),
+                ("0x2", "not-a-mac"),
+            ):
+                with self.subTest(flags=flags, mac=mac):
+                    proc.write_text(f"header\n192.0.2.10 0x1 {flags} {mac} * eth0\n")
+                    with (
+                        patch("ambientweather2sqlite.arp._PROC_NET_ARP", proc),
+                        patch(
+                            "ambientweather2sqlite.arp._mac_from_command",
+                            return_value="aa:bb:cc:dd:ee:02",
+                        ) as command,
+                    ):
+                        self.assertEqual(
+                            get_mac_address("192.0.2.10"), "aa:bb:cc:dd:ee:02"
+                        )
+                    command.assert_called_once()
+
+    def test_complete_matching_entry_after_incomplete_or_short_rows_is_used(self):
+        with tempfile.TemporaryDirectory() as directory:
+            proc = Path(directory) / "arp"
+            proc.write_text(
+                "header\n192.0.2.10 0x1\n192.0.2.10 0x1 0x0 aa:bb:cc:dd:ee:01 * eth0\n192.0.2.10 0x1 0x6 AA-BB-CC-DD-EE-02 * eth1\n"
+            )
+            with (
+                patch("ambientweather2sqlite.arp._PROC_NET_ARP", proc),
+                patch("ambientweather2sqlite.arp._mac_from_command") as command,
+            ):
+                self.assertEqual(get_mac_address("192.0.2.10"), "aa:bb:cc:dd:ee:02")
+            command.assert_not_called()
 
     def test_command_timeouts_share_one_second_and_do_not_cache_macs(self):
         clock = [10.0]

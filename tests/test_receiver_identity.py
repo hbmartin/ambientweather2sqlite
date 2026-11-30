@@ -62,7 +62,7 @@ class TestReceiverState(TestCase):
 
     def _load(self) -> str | None:
         return load_receiver_identity(
-            self.path, _A, self.logger, legacy_path=self.legacy
+            self.path, _A, self.logger, legacy_path=self.legacy, migrate_legacy=True
         )
 
     def test_extensions_are_distinct_and_normalized_legacy_identity_is_migrated(self):
@@ -334,12 +334,10 @@ class TestReceiverCollection(TestCase):
             ) as get,
             patch("builtins.print"),
         ):
-            self.assertEqual(
+            with self.assertRaises(ReceiverIdentityMismatch):
                 create_metadata(
                     self.database, _A, verify_identity=tracker.verify_identity
-                ),
-                ({}, {}),
-            )
+                )
         self.assertEqual(get.call_count, 2)
         self.assertEqual(query_sensor_metadata(self.database), [])
         self.assertFalse(metadata_path(self.database).exists())
@@ -464,7 +462,12 @@ class TestReceiverCollection(TestCase):
         self.assertEqual(labels, {"outTemp": "New label"})
         self.assertEqual(units, {"outTemp": "new"})
         metadata.assert_called_once_with(
-            self.database, _B, verify_identity=tracker.verify_identity
+            self.database,
+            _B,
+            verify_identity=tracker.verify_identity,
+            expected_sensor_names={"outTemp"},
+            on_error=self.logger.info,
+            priority="collector",
         )
         discovery.assert_called_once()
 
@@ -481,8 +484,8 @@ class TestReceiverCollection(TestCase):
         def refresh(_db, url, names, units, *_args, **_kwargs: object) -> bool:
             attempts.append(url)
             if len(attempts) == 1:
-                self.assertEqual(names, {})
-                self.assertEqual(units, {})
+                self.assertEqual(names, {"outTemp": "Old label"})
+                self.assertEqual(units, {"outTemp": "old"})
             names["outTemp"] = "New label"
             return len(attempts) == expected_refreshes
 
@@ -652,7 +655,7 @@ class TestReceiverProxy(TestCase):
         def request(path) -> tuple[int, dict[str, object]]:
             try:
                 response = urlopen(base + path, timeout=4)
-            except HTTPError as error:
+            except (HTTPError,) as error:  # noqa: B013
                 response = error
             with response:
                 return response.status, json.loads(response.read())
@@ -689,5 +692,8 @@ class TestReceiverProxy(TestCase):
                 status, payload = future.result(timeout=3)
                 self.assertEqual(status, 503)
                 self.assertEqual(set(payload), {"error"})
-                self.assertIn(_A, payload["error"])
+                self.assertEqual(payload["error"], "Receiver identity mismatch")
+                self.assertNotIn(_A, payload["error"])
+                self.assertNotIn(_MAC_A, payload["error"])
+                self.assertNotIn(_MAC_B, payload["error"])
                 self.assertEqual(request("/")[0], 200)

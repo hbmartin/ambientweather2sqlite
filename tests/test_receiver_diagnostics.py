@@ -230,7 +230,7 @@ class TestReceiverResponseErrors(TestCase):
             ),
             patch("ambientweather2sqlite.mureq.post") as post,
             patch(
-                "ambientweather2sqlite.daemon.insert_observation", return_value=True
+                "ambientweather2sqlite.daemon.insert_observation", return_value=[]
             ) as insert,
             patch("ambientweather2sqlite.daemon._refresh_metadata"),
             patch(
@@ -307,7 +307,7 @@ class TestReceiverResponseErrors(TestCase):
                 ],
             ),
             patch(
-                "ambientweather2sqlite.daemon.insert_observation", return_value=True
+                "ambientweather2sqlite.daemon.insert_observation", return_value=[]
             ) as insert,
             patch("ambientweather2sqlite.daemon._refresh_metadata"),
             patch.object(AlertNotifier, "_send") as send,

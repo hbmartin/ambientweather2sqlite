@@ -51,8 +51,9 @@ def load_receiver_identity(
     logger: logging.Logger,
     *,
     legacy_path: Path | None = None,
+    migrate_legacy: bool = False,
 ) -> str | None:
-    """Prefer current state; migrate matching legacy state without losing it."""
+    """Read scoped identity; migrate legacy state only when explicitly requested."""
     try:
         return _read_identity(path, configured_url)
     except (FileNotFoundError,):  # noqa: B013
@@ -69,7 +70,7 @@ def load_receiver_identity(
     except (OSError, TypeError, ValueError) as error:
         logger.warning("Cannot load legacy receiver identity: %s", error)
         return None
-    if mac is not None:
+    if mac is not None and migrate_legacy:
         try:
             save_receiver_identity(path, configured_url, mac)
             legacy_path.unlink()

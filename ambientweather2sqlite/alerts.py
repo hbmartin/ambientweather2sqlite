@@ -49,10 +49,7 @@ class AlertNotifier:
             self.alert_sent = True
         self._remember_failure_peak()
         if notify_offline:
-            if reason is None:
-                self._post("station_offline", self.consecutive_failures)
-            else:
-                self._post("station_offline", self.consecutive_failures, reason=reason)
+            self._post("station_offline", self.consecutive_failures, reason=reason)
 
     def _remember_failure_peak(self) -> None:
         if self.alert_sent:
