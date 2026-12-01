@@ -55,7 +55,7 @@ _STATION_SENSOR_UNITS = (
     ("Solar Radiation", "lux", "illuminance", "lx"),
     ("Solar Radiation", "w/m2", "irradiance", "W/m²"),
     ("Solar Radiation", "fc", None, "fc"),
-    ("PM2.5", "ug/m3", "pm25", "µg/m³"),
+    ("PM2.5", "ug/m3", "pm25", "μg/m³"),
     ("Outdoor Humidity", "%", "humidity", "%"),
     ("WindDir", "°", None, "°"),
 )

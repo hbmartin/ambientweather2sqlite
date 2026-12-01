@@ -410,6 +410,9 @@ same observation topic.
 Temperature, humidity, pressure, wind-speed, and PM2.5 device classes likewise
 require compatible known units. A raw-name fallback without a unit is published
 as a generic sensor rather than guessing a device class.
+PM2.5 defaults to `ug/m3` when the receiver has no unit selector; an explicit
+selection takes precedence. Discovery publishes the canonical Home Assistant
+unit `μg/m³` (Greek mu, U+03BC), including for the 24-hour average.
 
 When upgrading an existing installation, changing a rate sensor from `in` to
 `in/h` or from `mm` to `mm/h` can trigger Home Assistant's unit-changed statistics
@@ -507,6 +510,12 @@ relocation permanently disables database gap-fill for that process, preventing
 discarded source metadata from returning. Historical database and Datasette
 metadata remain available.
 
+An identity mismatch temporarily blocks startup gap-fill across collection,
+metadata, and live API requests. Missing MAC information does not clear that
+block. A positive match to the expected MAC restores eligibility only while the
+startup seed window is still open. A successful metadata refresh closes that
+window even when gap-fill was blocked, and a later match cannot reopen it.
+
 Both metadata responses must be accepted before any new metadata is persisted or
 applied. Available labels and units are merged independently, preserving existing
 fields when replacements are absent. Unlabeled sensors use raw names, without
@@ -548,9 +557,10 @@ The first daemon warning in each mismatch episode includes conditional
 receiver-replacement/reset guidance; subsequent paced warnings contain only the
 mismatch details. A positively verified match starts a new episode. CLI guidance
 uses the selected configuration's resolved path with POSIX shell quoting, or
-PowerShell quoting on Windows. Library callers without a config path receive
-path-neutral instructions to use the collector's configuration. Compact terminal
-statuses and the generic API error remain unchanged.
+an explicitly labeled PowerShell command on Windows. PowerShell paths escape
+both straight and typographic single quotes. Library callers without a config
+path receive path-neutral instructions to use the collector's configuration.
+Compact terminal statuses and the generic API error remain unchanged.
 
 After replacing a receiver or deliberately changing its MAC, stop the collector,
 confirm the configured URL selects the intended receiver, then run:

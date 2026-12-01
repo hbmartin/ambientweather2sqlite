@@ -26,13 +26,19 @@ def format_receiver_mismatch(
     else:
         path = str(config_path)
         if os.name == "nt":
-            # PowerShell single-quoted arguments escape apostrophes by doubling.
-            command = (
-                "& aw2sqlite receiver reset --config '" + path.replace("'", "''") + "'"
+            # PowerShell also recognizes typographic single-quote delimiters.
+            quoted_path = path.translate(
+                str.maketrans(
+                    {quote: quote * 2 for quote in "'\u2018\u2019\u201a\u201b"}
+                )
+            )
+            action = (
+                "run in PowerShell: & aw2sqlite receiver reset --config "
+                f"'{quoted_path}'"
             )
         else:
             command = shlex.join(["aw2sqlite", "receiver", "reset", "--config", path])
-        action = f"run {command}"
+            action = f"run {command}"
     return (
         f"{error} If you intentionally replaced the receiver, confirm its configured "
         f"URL, stop collection, {action}, then restart collection."

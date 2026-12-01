@@ -40,7 +40,11 @@ class MetadataSnapshot:
         return labels
 
     def merged(self, update: MetadataSnapshot) -> MetadataSnapshot:
-        """Replace supplied fields, including their evidence; preserve omitted ones."""
+        """Merge supplied fields and preserve omitted fields and their evidence.
+
+        Verified updates replace evidence. Unverified values retain existing
+        evidence only when unchanged; changed values lose their old evidence.
+        """
         result = MetadataSnapshot(
             self.raw_labels | update.raw_labels,
             self.units | update.units,

@@ -143,17 +143,32 @@ def _fetch_update(
     )
 
 
+def _database_snapshot(
+    database_path: str, sensor_names: Collection[str]
+) -> MetadataSnapshot:
+    """Read historical fields only for the current receiver's sensor names."""
+    rows = [
+        row for row in query_sensor_metadata(database_path) if row[0] in sensor_names
+    ]
+    return MetadataSnapshot(
+        {name: label for name, _, label, _ in rows if label is not None},
+        {name: unit for name, _, _, unit in rows if unit is not None},
+        {name for name, _, _, _ in rows},
+    )
+
+
 def fetch_metadata(  # noqa: PLR0913
     database_path: str,
     live_data_url: str,
     *,
     previous: MetadataSnapshot | None = None,
     verify_identity: IdentityVerifier | None = None,
+    allow_database_seed: Callable[[], bool] | None = None,
     expected_sensor_names: Collection[str] = (),
     on_error: Callable[[str], None] | None = None,
     priority: RequestPriority = "normal",
 ) -> MetadataSnapshot | None:
-    """Fetch both pages, persist supplied fields, and merge runtime metadata."""
+    """Merge accepted metadata, checking seed permission after both requests."""
     try:
         update = _fetch_update(live_data_url, verify_identity, priority)
     except (ReceiverIdentityMismatch,):
@@ -170,19 +185,10 @@ def fetch_metadata(  # noqa: PLR0913
     persist_sensor_metadata(
         database_path, update.raw_labels, update.units, sensor_names=update.sensor_names
     )
-    if previous is None:
-        rows = [
-            row
-            for row in query_sensor_metadata(database_path)
-            if row[0] in update.sensor_names
-        ]
-        previous = MetadataSnapshot(
-            {name: label for name, _, label, _ in rows if label is not None},
-            {name: unit for name, _, _, unit in rows if unit is not None},
-            {name for name, _, _, _ in rows},
-        )
+    if previous is None and (allow_database_seed is None or allow_database_seed()):
+        previous = _database_snapshot(database_path, update.sensor_names)
     write_metadata_from_database(database_path, live_data_url)
-    return previous.merged(update)
+    return (previous if previous is not None else MetadataSnapshot()).merged(update)
 
 
 def create_metadata(  # noqa: PLR0913

@@ -157,6 +157,11 @@ class StationRediscovery:
         except (OSError,) as error:  # noqa: B013
             self.logger.warning("Cannot save receiver identity: %s", error)
 
+    def allows_database_seed(self) -> bool:
+        """Permit startup gap-fill unless an identity conflict remains active."""
+        with self._identity_lock:
+            return self._last_mismatch is None
+
     def verify_identity(self, url: str) -> str | None:
         """Check the actual fetched URL against a snapshot of session identity."""
         with self._identity_lock:
