@@ -788,7 +788,7 @@ class TestStartDaemon(TestCase):
             database_path,
             "http://127.0.0.1/livedata.htm",
             verify_identity=ANY,
-            allow_database_seed=ANY,
+            identity_state=ANY,
             on_error=logger.info,
             priority="collector",
         )

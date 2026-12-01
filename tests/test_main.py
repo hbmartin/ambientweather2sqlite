@@ -605,7 +605,13 @@ class TestMainMetadata(TestCase):
             "weather.db",
             "http://127.0.0.1/livedata.htm",
             verify_identity=ANY,
+            identity_state=ANY,
             on_error=ANY,
+        )
+        metadata_callbacks = mock_create_metadata.call_args.kwargs
+        self.assertIs(
+            metadata_callbacks["verify_identity"].__self__,
+            metadata_callbacks["identity_state"].__self__,
         )
         mock_metadata_path.assert_called_once_with("weather.db")
         mock_print.assert_called_once_with(f"Metadata written to {sidecar_path}")
@@ -742,6 +748,7 @@ class TestMainMetadata(TestCase):
             "weather.db",
             "http://127.0.0.1/livedata.htm",
             verify_identity=ANY,
+            identity_state=ANY,
             on_error=ANY,
         )
         mock_print.assert_called_once_with("Metadata refresh failed", file=sys.stderr)

@@ -9,6 +9,11 @@ if TYPE_CHECKING:
     from .models import LabelMap, LiveData
 
 
+def is_measurement_name(name: str) -> bool:
+    """Use the collector's name policy for numeric sensor fields."""
+    return not any(part in name for part in ("Time", "Batt", "ID"))
+
+
 class DisabledInputParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
@@ -40,7 +45,7 @@ class DisabledInputParser(HTMLParser):
             if self.station_time is None:
                 self.station_time = value
             return
-        if "Batt" in name or "ID" in name:
+        if not is_measurement_name(name):
             return
         try:
             self.filtered_values[name] = float(value)

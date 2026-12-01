@@ -17,8 +17,15 @@ from ambientweather2sqlite.units_mapping import units_for_columns
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection
 
-    from ambientweather2sqlite.models import ColumnUnitMap, IdentityVerifier, LabelMap
     from ambientweather2sqlite.station_http import RequestPriority
+
+    from .models import (
+        ColumnUnitMap,
+        IdentityStateReader,
+        IdentityVerifier,
+        LabelMap,
+        ReceiverIdentityState,
+    )
 
 from .file_io import atomic_write_json
 from .metadata_snapshot import MetadataSnapshot
@@ -109,7 +116,7 @@ def _fetch_update(
     live_data_url: str,
     verify_identity: IdentityVerifier | None,
     priority: RequestPriority,
-) -> MetadataSnapshot:
+) -> tuple[MetadataSnapshot, tuple[str | None, str | None]]:
     evidence: list[str | None] = []
 
     def verify(url: str) -> str | None:
@@ -120,8 +127,12 @@ def _fetch_update(
     live_body = station_get(
         live_data_url, auto_retry=True, verify_identity=verify, priority=priority
     )
-    labels = extract_labels(live_body)
-    names = set(extract_values(live_body)) | labels.keys()
+    names = set(extract_values(live_body))
+    labels = {
+        name: label
+        for name, label in extract_labels(live_body).items()
+        if name in names
+    }
     units = extract_units(
         station_get(
             urljoin(live_data_url, "station.htm"),
@@ -132,7 +143,7 @@ def _fetch_update(
     )
     _, column_units = units_for_columns(labels, units)
     label_mac, settings_mac = evidence
-    return MetadataSnapshot(
+    snapshot = MetadataSnapshot(
         labels,
         column_units,
         names,
@@ -140,6 +151,30 @@ def _fetch_update(
         dict.fromkeys(column_units, label_mac)
         if label_mac is not None and label_mac == settings_mac
         else {},
+    )
+    return snapshot, (label_mac, settings_mac)
+
+
+def _metadata_is_trusted(
+    before: ReceiverIdentityState | None,
+    identity_state: IdentityStateReader | None,
+    response_macs: tuple[str | None, str | None],
+) -> bool:
+    """Decide once from this request's history, before any metadata I/O."""
+    if before is None or identity_state is None:
+        return True
+    after = identity_state()
+    if before.expected_mac != after.expected_mac:
+        return False
+    if before.expected_mac is not None and response_macs == (
+        before.expected_mac,
+        before.expected_mac,
+    ):
+        return True
+    return (
+        not before.conflict_active
+        and not after.conflict_active
+        and before.conflict_generation == after.conflict_generation
     )
 
 
@@ -163,19 +198,25 @@ def fetch_metadata(  # noqa: PLR0913
     *,
     previous: MetadataSnapshot | None = None,
     verify_identity: IdentityVerifier | None = None,
+    identity_state: IdentityStateReader | None = None,
     allow_database_seed: Callable[[], bool] | None = None,
     expected_sensor_names: Collection[str] = (),
     on_error: Callable[[str], None] | None = None,
     priority: RequestPriority = "normal",
 ) -> MetadataSnapshot | None:
-    """Merge accepted metadata, checking seed permission after both requests."""
+    """Authorize the complete fetch before metadata persistence or gap-fill."""
+    before = identity_state() if identity_state is not None else None
     try:
-        update = _fetch_update(live_data_url, verify_identity, priority)
+        update, response_macs = _fetch_update(live_data_url, verify_identity, priority)
     except (ReceiverIdentityMismatch,):
         raise
     except (HTTPException, TimeoutError) as error:
         if on_error is not None:
             on_error(f"Error fetching metadata labels: {error}")
+        return None
+    if not _metadata_is_trusted(before, identity_state, response_macs):
+        if on_error is not None:
+            on_error("Metadata identity unresolved; retaining prior labels and units")
         return None
     if not update.sensor_names:
         if on_error is not None:
@@ -196,6 +237,7 @@ def create_metadata(  # noqa: PLR0913
     live_data_url: str,
     *,
     verify_identity: IdentityVerifier | None = None,
+    identity_state: IdentityStateReader | None = None,
     expected_sensor_names: Collection[str] = (),
     on_error: Callable[[str], None] | None = None,
     priority: RequestPriority = "normal",
@@ -205,6 +247,7 @@ def create_metadata(  # noqa: PLR0913
         database_path,
         live_data_url,
         verify_identity=verify_identity,
+        identity_state=identity_state,
         expected_sensor_names=expected_sensor_names,
         on_error=on_error,
         priority=priority,

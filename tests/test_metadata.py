@@ -279,7 +279,11 @@ class TestMetadata(TestCase):
         mock_extract_labels: Mock,
         mock_extract_units: Mock,
     ) -> None:
-        mock_get.side_effect = ["live html", "station html"]
+        mock_get.side_effect = [
+            '<input name="outTemp" disabled value="72.5">'
+            '<input name="outHumi" disabled value="50">',
+            "station html",
+        ]
         mock_extract_labels.return_value = {
             "outTemp": "Outdoor Temperature",
             "outHumi": "Outdoor Humidity",
@@ -312,6 +316,7 @@ class TestMetadata(TestCase):
         mock_extract_labels: Mock,
         mock_extract_units: Mock,
     ) -> None:
+        mock_get.return_value = '<input name="newSensor" disabled value="1">'
         with tempfile.TemporaryDirectory() as temp_dir:
             db_path = str(Path(temp_dir) / "weather.db")
             create_database_if_not_exists(db_path)
@@ -346,7 +351,10 @@ class TestMetadata(TestCase):
         mock_extract_labels: Mock,
         mock_extract_units: Mock,
     ) -> None:
-        mock_get.side_effect = ["live html", "station html"]
+        mock_get.side_effect = [
+            '<input name="soil-moisture.1" disabled value="1">',
+            "station html",
+        ]
         mock_extract_labels.return_value = {
             "soil-moisture.1": "Soil Moisture",
         }

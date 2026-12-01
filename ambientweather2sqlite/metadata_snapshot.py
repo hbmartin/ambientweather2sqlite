@@ -5,7 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from .units_mapping import PINT_UNIT_TO_AW_UNIT
+from .awparser import is_measurement_name
+from .units_mapping import PINT_UNIT_TO_AW_UNIT, filter_pm25_units
 
 if TYPE_CHECKING:
     from .models import ColumnUnitMap, LabelMap
@@ -61,7 +62,26 @@ class MetadataSnapshot:
                     evidence[name] = incoming[name]
                 elif previous.get(name) != value:
                     evidence.pop(name, None)
+        result._filter_runtime_fields()
         return result
+
+    def _filter_runtime_fields(self) -> None:
+        """Exclude nonmeasurements and invalid inferred PM units from runtime use."""
+        for values in (self.raw_labels, self.units):
+            for name in list(values):
+                if not is_measurement_name(name):
+                    del values[name]
+        self.sensor_names = {
+            name for name in self.sensor_names if is_measurement_name(name)
+        }
+        self.units = filter_pm25_units(self.raw_labels, self.units)
+        for values, evidence in (
+            (self.raw_labels, self.label_macs),
+            (self.units, self.unit_macs),
+        ):
+            for name in list(evidence):
+                if name not in values:
+                    del evidence[name]
 
     def retain_verified(self, mac: str | None) -> None:
         """Discard fields whose acquisition was not verified against this MAC."""
