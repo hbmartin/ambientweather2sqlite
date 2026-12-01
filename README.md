@@ -419,7 +419,10 @@ Disconnected measurements with an unavailable value remain included. PM2.5
 recognition uses bounded `PM2.5` or `PM25` names, including `_24h` suffixes;
 PM10, ppm, and unrelated substrings do not acquire the PM2.5 class or default.
 Historical PM mass units on unsupported fields are suppressed in runtime
-metadata without repairing their stored SQLite or Datasette metadata.
+metadata, including known microgram and milligram forms such as `ug/m3`, `mg/m3`,
+`mg/m³`, and `milligram / meter ** 3`. Recognition ignores casing and surrounding
+whitespace; retained unit strings remain unchanged. This filtering does not
+repair stored SQLite or Datasette metadata.
 
 When upgrading an existing installation, changing a rate sensor from `in` to
 `in/h` or from `mm` to `mm/h` can trigger Home Assistant's unit-changed statistics

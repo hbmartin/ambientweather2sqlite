@@ -54,6 +54,15 @@ _LABELED = (
 )
 _SETTINGS = "<html></html>"
 _MASS = "microgram / meter ** 3"
+_PM_MASS_FORMS = (
+    _MASS,
+    "ug/m3",
+    "\u03bcg/m³",
+    "\u00b5g/m³",
+    "mg/m3",
+    "mg/m³",
+    "milligram / meter ** 3",
+)
 _MQTT = MqttConfig(host="unused", topic="weather", discovery=True)
 
 
@@ -360,20 +369,35 @@ class TestMeasurementMetadata(TestCase):
     def test_historical_invalid_pm_units_are_filtered_without_database_repair(
         self,
     ) -> None:
+        for unit in _PM_MASS_FORMS:
+            for variant in (unit, unit.upper(), f" {unit}\t"):
+                with self.subTest(unit=variant):
+                    self._assert_historical_pm_filter(variant)
+
+    def _assert_historical_pm_filter(self, mass_unit: str) -> None:
         labels = {
             "pm25": "PM2.5",
+            "pm25_24h": "PM2.5 24h Average",
             "PM10": "PM10",
             "CO2": "CO2 (ppm)",
             "outTemp": "Temperature",
         }
-        units = {"pm25": _MASS, "PM10": _MASS, "CO2": _MASS, "outTemp": "fahrenheit"}
+        units = dict.fromkeys(("pm25", "pm25_24h", "PM10", "CO2"), mass_unit)
+        units["outTemp"] = "fahrenheit"
+        retained = {
+            "pm25": mass_unit,
+            "pm25_24h": mass_unit,
+            "outTemp": "fahrenheit",
+        }
         live = (
             "<table>"
             + "".join(
                 f'<tr><td>{label}</td><td><input name="{name}" disabled value="1"></td></tr>'
                 for name, label in labels.items()
+                if name not in {"pm25", "pm25_24h"}
             )
-            + "</table>"
+            + '</table><input name="pm25" disabled value="1">'
+            '<input name="pm25_24h" disabled value="1">'
         )
         with tempfile.TemporaryDirectory() as directory:
             database = str(Path(directory) / "station.db")
@@ -387,7 +411,7 @@ class TestMeasurementMetadata(TestCase):
                 snapshot = fetch_metadata(database, _URL)
             self.assertIsNotNone(snapshot)
             assert snapshot is not None
-            self.assertEqual(snapshot.units, {"pm25": _MASS, "outTemp": "fahrenheit"})
+            self.assertEqual(snapshot.units, retained)
             self.assertEqual(query_sensor_metadata(database), before)
             historical = json.loads(metadata_path(database).read_text())
             self.assertEqual(
@@ -396,11 +420,62 @@ class TestMeasurementMetadata(TestCase):
             )
         previous = MetadataSnapshot(
             labels | {"pm25BattSta": "PM2.5 Sensor Battery"},
-            units | {"pm25BattSta": _MASS},
+            units | {"pm25BattSta": mass_unit},
             set(labels) | {"pm25BattSta"},
             unit_macs=dict.fromkeys((*units, "pm25BattSta"), _MAC),
         )
         merged = previous.merged(MetadataSnapshot())
         self.assertEqual(merged.units, snapshot.units)
         self.assertNotIn("pm25BattSta", merged.display_labels())
-        self.assertEqual(set(merged.unit_macs), {"pm25", "outTemp"})
+        self.assertEqual(set(merged.unit_macs), set(retained))
+        self.assertEqual(previous.units, units | {"pm25BattSta": mass_unit})
+
+    @given(
+        unit=st.sampled_from(_PM_MASS_FORMS),
+        uppercase=st.integers(min_value=0),
+        padding=st.sampled_from(("", " ", "\t\n")),
+    )
+    def test_runtime_filter_preserves_retained_unit_strings_and_evidence(
+        self, unit: str, uppercase: int, padding: str
+    ) -> None:
+        mixed = "".join(
+            char.upper() if uppercase & (1 << i) else char.lower()
+            for i, char in enumerate(unit)
+        )
+        original = padding + mixed + padding
+        units = dict.fromkeys(("pm25", "pm25_24h", "PM10", "CO2"), original)
+        units["outTemp"] = "fahrenheit"
+        previous = MetadataSnapshot(
+            {"PM10": "PM10", "CO2": "CO2 (ppm)"},
+            units,
+            set(units),
+            unit_macs=dict.fromkeys(units, _MAC),
+        )
+        merged = previous.merged(MetadataSnapshot())
+        self.assertEqual(
+            merged.units,
+            {"pm25": original, "pm25_24h": original, "outTemp": "fahrenheit"},
+        )
+        self.assertEqual(set(merged.unit_macs), set(merged.units))
+        self.assertEqual(previous.units, units)
+
+    def test_explicit_milligram_setting_survives_runtime_filter(self) -> None:
+        live = (
+            '<table><tr><td>PM2.5</td><td><input name="pm25" disabled '
+            'value="3.25"></td></tr></table>'
+        )
+        settings = (
+            '<div class="item_1">PM2.5</div><select>'
+            "<option selected>mg/m3</option></select>"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            database = str(Path(directory) / "station.db")
+            with patch(
+                "ambientweather2sqlite.station_http.mureq.get",
+                side_effect=[live, settings],
+            ):
+                snapshot = fetch_metadata(database, _URL)
+            self.assertIsNotNone(snapshot)
+            assert snapshot is not None
+            self.assertEqual(snapshot.units, {"pm25": "mg/m3"})
+            self.assertEqual(query_sensor_metadata(database)[0][3], "mg/m3")
