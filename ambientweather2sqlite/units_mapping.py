@@ -35,7 +35,15 @@ _RAIN_RATE_LABEL = re.compile(r"\b(?:rain|rainfall)[\s_-]*rate\b", re.IGNORECASE
 _RAIN_UNIT_TO_RATE_UNIT: dict[str, str] = {"in": "in/hr", "mm": "mm/hr"}
 _PM25_LABEL = re.compile(r"(?:^|[\W_])pm(?:2\.5|25)(?=$|[\W_])", re.IGNORECASE)
 _PM25_MASS_UNITS = frozenset(
-    {"microgram / meter ** 3", "ug/m3", "\u03bcg/m³", "\u00b5g/m³"}
+    {
+        "microgram / meter ** 3",
+        "ug/m3",
+        "\u03bcg/m³",
+        "\u00b5g/m³",
+        "milligram / meter ** 3",
+        "mg/m3",
+        "mg/m³",
+    }
 )
 
 # https://github.com/hgrecco/pint/blob/master/pint/default_en.txt
@@ -96,11 +104,14 @@ def is_pm25_measurement(label: str) -> bool:
 
 
 def filter_pm25_units(labels: LabelMap, units: ColumnUnitMap) -> ColumnUnitMap:
-    """Suppress historical PM mass units on fields outside the supported category."""
+    """Suppress known PM mass units outside the supported measurement category.
+
+    Normalize only for recognition; retained unit strings remain unchanged.
+    """
     return {
         name: unit
         for name, unit in units.items()
-        if unit not in _PM25_MASS_UNITS
+        if unit.strip().casefold() not in _PM25_MASS_UNITS
         or is_pm25_measurement(name)
         or is_pm25_measurement(labels.get(name, name))
     }
