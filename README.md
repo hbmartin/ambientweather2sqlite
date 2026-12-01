@@ -489,13 +489,23 @@ the response to be rejected. The live `/` endpoint returns `503` with
 internal URLs, or MAC addresses. Database-backed endpoints,
 including `/health`, continue independently. Relocation immediately refreshes
 labels, units, and MQTT discovery even when sensor fields have not changed. A
-positive match to the existing MAC retains the last known labels and units if
-refresh fails; an unverified fallback clears the old source's in-memory metadata.
-Both metadata responses must be accepted and cover the latest observed sensor
-names before refreshed metadata is persisted or applied. New columns also trigger
-an immediate refresh. Stale or incomplete metadata otherwise retries on accepted
-collection attempts divisible by ten, including unchanged pages, with at most
-one refresh attempt per cycle.
+positive match to the existing MAC retains only labels and units whose acquisition
+was positively verified against that MAC; an unverified fallback clears all old
+labels and units. Verification is tracked separately for each field in memory.
+A label uses its live-page identity evidence; a unit requires both metadata pages
+to match the same MAC. Metadata loaded from SQLite has no verification provenance.
+It may fill gaps at startup but is not restored into memory after relocation.
+
+Both metadata responses must be accepted before any new metadata is persisted or
+applied. Available labels and units are merged independently, preserving existing
+fields when replacements are absent. Unlabeled sensors use raw names, without
+inventing units or overwriting known labels with those raw names. Missing labels
+alone do not trigger repeated refreshes. A later refresh can replace a raw name
+with a receiver label. New columns and relocation trigger an immediate refresh;
+failed refreshes otherwise retry on accepted collection attempts divisible by ten,
+including unchanged pages, with at most one attempt per cycle. Failed startup
+metadata requests print a compact unavailable message while collection continues.
+These changes do not repair historical metadata or remove retained MQTT topics.
 
 Missing MAC information at the current address still permits valid pages to be
 used. This preserves collection when neighbor-cache access is unavailable, but
@@ -508,7 +518,7 @@ Incomplete or malformed `/proc/net/arp` entries are ignored. Resolved executable
 paths are passed literally, including directory names containing braces.
 
 Receiver fetches, retries, and identity verification share a per-host gate.
-Waiting collector requests, including collector metadata refreshes, take priority
+Waiting collector requests, including metadata refreshes and rediscovery probes, take priority
 over queued live API requests; each priority class is served in arrival order.
 An API request already in progress is not interrupted, so its HTTP timeout/retry
 and verification time can still delay collection. The API continues to fetch a
@@ -523,6 +533,8 @@ status lines are compact and bounded by terminal width; full mismatch and
 metadata diagnostics remain in the daemon log. Wrapped observation rows are
 counted when clearing the display. Captured output remains append-only.
 One-off commands report a mismatch once, without promising automatic rediscovery.
+Detailed mismatch diagnostics also include conditional receiver-replacement/reset
+guidance; compact terminal statuses and the generic API error remain unchanged.
 
 After replacing a receiver or deliberately changing its MAC, stop the collector,
 confirm the configured URL selects the intended receiver, then run:

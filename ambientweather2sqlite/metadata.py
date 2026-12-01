@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urljoin
 
-from ambientweather2sqlite.awparser import extract_labels, extract_units
+from ambientweather2sqlite.awparser import extract_labels, extract_units, extract_values
 from ambientweather2sqlite.database import (
     persist_sensor_metadata,
     query_sensor_metadata,
@@ -17,10 +17,11 @@ from ambientweather2sqlite.units_mapping import units_for_columns
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection
 
-    from ambientweather2sqlite.models import ColumnUnitMap, LabelMap
+    from ambientweather2sqlite.models import ColumnUnitMap, IdentityVerifier, LabelMap
     from ambientweather2sqlite.station_http import RequestPriority
 
 from .file_io import atomic_write_json
+from .metadata_snapshot import MetadataSnapshot
 
 
 def metadata_path(database_path: str) -> Path:
@@ -104,50 +105,98 @@ def write_metadata_from_database(
     )
 
 
+def _fetch_update(
+    live_data_url: str,
+    verify_identity: IdentityVerifier | None,
+    priority: RequestPriority,
+) -> MetadataSnapshot:
+    evidence: list[str | None] = []
+
+    def verify(url: str) -> str | None:
+        mac = verify_identity(url) if verify_identity is not None else None
+        evidence.append(mac)
+        return mac
+
+    live_body = station_get(
+        live_data_url, auto_retry=True, verify_identity=verify, priority=priority
+    )
+    labels = extract_labels(live_body)
+    names = set(extract_values(live_body)) | labels.keys()
+    units = extract_units(
+        station_get(
+            urljoin(live_data_url, "station.htm"),
+            auto_retry=True,
+            verify_identity=verify,
+            priority=priority,
+        )
+    )
+    _, column_units = units_for_columns(labels, units)
+    label_mac, settings_mac = evidence
+    return MetadataSnapshot(
+        labels,
+        column_units,
+        names,
+        dict.fromkeys(labels, label_mac) if label_mac is not None else {},
+        dict.fromkeys(column_units, label_mac)
+        if label_mac is not None and label_mac == settings_mac
+        else {},
+    )
+
+
+def fetch_metadata(  # noqa: PLR0913
+    database_path: str,
+    live_data_url: str,
+    *,
+    previous: MetadataSnapshot | None = None,
+    verify_identity: IdentityVerifier | None = None,
+    expected_sensor_names: Collection[str] = (),
+    on_error: Callable[[str], None] | None = None,
+    priority: RequestPriority = "normal",
+) -> MetadataSnapshot | None:
+    """Fetch both pages, persist supplied fields, and merge runtime metadata."""
+    try:
+        update = _fetch_update(live_data_url, verify_identity, priority)
+    except (ReceiverIdentityMismatch,):
+        raise
+    except (HTTPException, TimeoutError) as error:
+        if on_error is not None:
+            on_error(f"Error fetching metadata labels: {error}")
+        return None
+    if not update.sensor_names:
+        if on_error is not None:
+            on_error("Error fetching metadata labels: parsed 0 sensor labels")
+        return None
+    update.sensor_names.update(expected_sensor_names)
+    persist_sensor_metadata(
+        database_path, update.raw_labels, update.units, sensor_names=update.sensor_names
+    )
+    if previous is None:
+        rows = query_sensor_metadata(database_path)
+        previous = MetadataSnapshot(
+            {name: label for name, _, label, _ in rows if label is not None},
+            {name: unit for name, _, _, unit in rows if unit is not None},
+            {name for name, _, _, _ in rows},
+        )
+    write_metadata_from_database(database_path, live_data_url)
+    return previous.merged(update)
+
+
 def create_metadata(  # noqa: PLR0913
     database_path: str,
     live_data_url: str,
     *,
-    verify_identity: Callable[[str], None] | None = None,
+    verify_identity: IdentityVerifier | None = None,
     expected_sensor_names: Collection[str] = (),
     on_error: Callable[[str], None] | None = None,
     priority: RequestPriority = "normal",
 ) -> tuple[LabelMap, ColumnUnitMap]:
-    try:
-        labels = extract_labels(
-            station_get(
-                live_data_url,
-                auto_retry=True,
-                verify_identity=verify_identity,
-                priority=priority,
-            )
-        )
-        units = extract_units(
-            station_get(
-                urljoin(live_data_url, "station.htm"),
-                auto_retry=True,
-                verify_identity=verify_identity,
-                priority=priority,
-            ),
-        )
-        labels_with_units, column_to_unit = units_for_columns(labels, units)
-    except (ReceiverIdentityMismatch,):
-        raise
-    except (HTTPException, TimeoutError) as e:
-        if on_error is not None:
-            on_error(f"Error fetching metadata labels: {e}")
-        return {}, {}
-    missing = set(expected_sensor_names) - labels.keys()
-    if not labels or missing:
-        if on_error is not None:
-            on_error(
-                "Metadata incomplete; missing sensor labels: "
-                + ", ".join(sorted(missing))
-                if missing
-                else "Error fetching metadata labels: parsed 0 sensor labels"
-            )
-        return {}, {}
-
-    persist_sensor_metadata(database_path, labels, column_to_unit)
-    write_metadata_from_database(database_path, live_data_url)
-    return labels_with_units, column_to_unit
+    """Compatibility wrapper returning display labels and normalized units."""
+    snapshot = fetch_metadata(
+        database_path,
+        live_data_url,
+        verify_identity=verify_identity,
+        expected_sensor_names=expected_sensor_names,
+        on_error=on_error,
+        priority=priority,
+    )
+    return ({}, {}) if snapshot is None else (snapshot.display_labels(), snapshot.units)

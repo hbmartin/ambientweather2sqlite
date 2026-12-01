@@ -190,7 +190,7 @@ class TestGetMacAddress(TestCase):
         run.assert_not_called()
 
     @given(st.sampled_from(("{weather}", "weather}", "weather{", "{}", "{ip}")))
-    def test_executable_paths_are_literal(self, directory):
+    def test_executable_paths_are_literal(self, directory: str) -> None:
         path = f"/tmp/{directory}/ip"
         with (
             patch(

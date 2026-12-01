@@ -1,11 +1,17 @@
 """Network scanner to auto-detect AmbientWeather stations on the local subnet."""
 
+from __future__ import annotations
+
 import ipaddress
 import re
 import socket
 import subprocess
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from http.client import HTTPException
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .station_http import RequestPriority
 
 from ambientweather2sqlite.awparser import extract_values
 from ambientweather2sqlite.station_http import station_get
@@ -173,7 +179,9 @@ def scan_port80(
     return sorted(open_hosts, key=lambda ip: ipaddress.ip_address(ip))  # noqa: PLW0108
 
 
-def probe_weather_station(ip: str) -> str | None:
+def probe_weather_station(
+    ip: str, *, priority: RequestPriority = "normal"
+) -> str | None:
     """Attempt to fetch live data from a potential weather station at the given IP.
 
     Returns:
@@ -182,7 +190,7 @@ def probe_weather_station(ip: str) -> str | None:
     """
     url = f"http://{ip}/livedata.htm"
     try:
-        body = station_get(url, timeout=3)
+        body = station_get(url, timeout=3, priority=priority)
         values = extract_values(body)
         if values:
             return url

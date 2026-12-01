@@ -519,7 +519,7 @@ class TestDaemonLifecycle(TestCase):
                         raise KeyboardInterrupt
 
                     targets = {
-                        "metadata": "ambientweather2sqlite.daemon.create_metadata",
+                        "metadata": "ambientweather2sqlite.daemon.fetch_metadata",
                         "server": "ambientweather2sqlite.daemon.Server",
                         "rediscovery": "ambientweather2sqlite.daemon.create_rediscovery",
                         "collection": "ambientweather2sqlite.daemon._collect_forever",
@@ -530,8 +530,8 @@ class TestDaemonLifecycle(TestCase):
                             return_value=Mock(),
                         ),
                         patch(
-                            "ambientweather2sqlite.daemon.create_metadata",
-                            return_value=({}, {}),
+                            "ambientweather2sqlite.daemon.fetch_metadata",
+                            return_value=None,
                         ),
                         patch(
                             "ambientweather2sqlite.daemon.Server", return_value=server
@@ -572,9 +572,7 @@ class TestDaemonLifecycle(TestCase):
             patch(
                 "ambientweather2sqlite.daemon._configure_logging", return_value=Mock()
             ),
-            patch(
-                "ambientweather2sqlite.daemon.create_metadata", return_value=({}, {})
-            ),
+            patch("ambientweather2sqlite.daemon.fetch_metadata", return_value=None),
             patch("ambientweather2sqlite.daemon.Server", return_value=server),
             patch(
                 "ambientweather2sqlite.recovery.CollectionMonitor", return_value=monitor

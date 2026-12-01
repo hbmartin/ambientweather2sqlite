@@ -44,7 +44,7 @@ class TestFindStationByMac(TestCase):
         mock_mac: Mock,
     ):
         mock_scan.return_value = ["192.168.0.150", "192.168.0.200"]
-        mock_probe.side_effect = lambda ip: f"http://{ip}/livedata.htm"
+        mock_probe.side_effect = lambda ip, **_kwargs: f"http://{ip}/livedata.htm"
         mock_mac.side_effect = {
             "192.168.0.150": _MAC,
             "192.168.0.200": "11:22:33:44:55:66",
@@ -60,7 +60,7 @@ class TestFindStationByMac(TestCase):
         mock_mac: Mock,
     ):
         mock_scan.return_value = ["192.168.0.150"]
-        mock_probe.side_effect = lambda ip: f"http://{ip}/livedata.htm"
+        mock_probe.side_effect = lambda ip, **_kwargs: f"http://{ip}/livedata.htm"
         mock_mac.return_value = "11:22:33:44:55:66"
 
         self.assertIsNone(find_station_by_mac(_MAC))
@@ -73,7 +73,7 @@ class TestFindStationByMac(TestCase):
         mock_mac: Mock,
     ):
         mock_scan.return_value = ["192.168.0.150"]
-        mock_probe.side_effect = lambda ip: f"http://{ip}/livedata.htm"
+        mock_probe.side_effect = lambda ip, **_kwargs: f"http://{ip}/livedata.htm"
         mock_mac.return_value = None
 
         self.assertEqual(find_station_by_mac(None), (_NEW_URL, None))
@@ -87,7 +87,7 @@ class TestFindStationByMac(TestCase):
     ):
         # Missing MAC evidence must not erase an established identity.
         mock_scan.return_value = ["192.168.0.150"]
-        mock_probe.side_effect = lambda ip: f"http://{ip}/livedata.htm"
+        mock_probe.side_effect = lambda ip, **_kwargs: f"http://{ip}/livedata.htm"
         mock_mac.return_value = None
 
         self.assertIsNone(find_station_by_mac(_MAC))
@@ -100,7 +100,7 @@ class TestFindStationByMac(TestCase):
         mock_mac: Mock,
     ):
         mock_scan.return_value = ["192.168.0.150", "192.168.0.200"]
-        mock_probe.side_effect = lambda ip: f"http://{ip}/livedata.htm"
+        mock_probe.side_effect = lambda ip, **_kwargs: f"http://{ip}/livedata.htm"
         mock_mac.return_value = None
 
         self.assertIsNone(find_station_by_mac(None))
@@ -194,7 +194,7 @@ class TestStationRediscovery(TestCase):
         self.assertIsNone(tracker.record_failure())
         self.assertEqual(tracker.record_failure(), _NEW_URL)
 
-        mock_find.assert_called_once_with(_MAC)
+        mock_find.assert_called_once_with(_MAC, priority="collector")
         self.assertEqual(tracker.current_url, _NEW_URL)
         self.assertEqual(tracker.mac_address, _MAC)
         logger.warning.assert_called_once()
@@ -330,7 +330,7 @@ class TestPersistentReceiverIdentity(TestCase):
             ) as find:
                 restored.record_failure()
                 self.assertEqual(restored.record_failure(), _NEW_URL)
-                find.assert_called_once_with(_MAC)
+                find.assert_called_once_with(_MAC, priority="collector")
             self.assertEqual(
                 json.loads(state_path.read_text())["configured_url"], _OLD_URL
             )

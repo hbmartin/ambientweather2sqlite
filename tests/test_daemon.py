@@ -27,6 +27,7 @@ from ambientweather2sqlite.daemon import (
 from ambientweather2sqlite.database import create_database_if_not_exists
 from ambientweather2sqlite.exceptions import InvalidTimestampError
 from ambientweather2sqlite.metadata_refresh import MetadataRefreshState
+from ambientweather2sqlite.metadata_snapshot import MetadataSnapshot
 from ambientweather2sqlite.models import AlertConfig, MqttConfig, RediscoveryConfig
 from tests.thread_helpers import run_worker
 
@@ -197,15 +198,14 @@ class TestDaemonHelpers(TestCase):
         self.assertIn("outside the main thread", logger.warning.call_args.args[0])
 
     @patch("ambientweather2sqlite.daemon._publish_discovery")
-    @patch("ambientweather2sqlite.daemon.create_metadata")
+    @patch("ambientweather2sqlite.daemon.fetch_metadata")
     def test_refresh_metadata_updates_mutable_state_and_discovery(
         self,
         mock_create_metadata: Mock,
         mock_publish_discovery: Mock,
     ) -> None:
-        mock_create_metadata.return_value = (
-            {"newSensor": "New Sensor"},
-            {"newSensor": "percent"},
+        mock_create_metadata.return_value = MetadataSnapshot(
+            {"newSensor": "New Sensor"}, {"newSensor": "percent"}
         )
         labels = {"oldSensor": "Old Sensor"}
         units = {"oldSensor": "celsius"}
@@ -222,7 +222,7 @@ class TestDaemonHelpers(TestCase):
         )
 
         self.assertTrue(refreshed)
-        self.assertEqual(labels, {"newSensor": "New Sensor"})
+        self.assertEqual(labels, {"newSensor": "New Sensor (%)"})
         self.assertEqual(units, {"newSensor": "percent"})
         mock_publish_discovery.assert_called_once_with(
             logger,
@@ -231,7 +231,7 @@ class TestDaemonHelpers(TestCase):
             units,
         )
 
-    @patch("ambientweather2sqlite.daemon.create_metadata")
+    @patch("ambientweather2sqlite.daemon.fetch_metadata")
     def test_refresh_metadata_survives_database_errors(
         self,
         mock_create_metadata: Mock,
@@ -258,16 +258,13 @@ class TestDaemonHelpers(TestCase):
                 logger.info.assert_called_once()
 
     @patch("ambientweather2sqlite.daemon._publish_discovery")
-    @patch("ambientweather2sqlite.daemon.create_metadata")
-    def test_refresh_metadata_preserves_state_when_labels_are_partial(
+    @patch("ambientweather2sqlite.daemon.fetch_metadata")
+    def test_refresh_metadata_preserves_state_on_fetch_failure(
         self,
         mock_create_metadata: Mock,
         mock_publish_discovery: Mock,
     ) -> None:
-        mock_create_metadata.return_value = (
-            {"newSensor": "New Sensor"},
-            {"newSensor": "percent"},
-        )
+        mock_create_metadata.return_value = None
         labels = {"oldSensor": "Old Sensor"}
         units = {"oldSensor": "celsius"}
         logger = Mock()
@@ -286,7 +283,6 @@ class TestDaemonHelpers(TestCase):
         self.assertEqual(labels, {"oldSensor": "Old Sensor"})
         self.assertEqual(units, {"oldSensor": "celsius"})
         mock_publish_discovery.assert_not_called()
-        logger.info.assert_called_once()
 
 
 class TestDaemonDiscovery(TestCase):
@@ -316,8 +312,10 @@ class TestDaemonDiscovery(TestCase):
                 return_value=logger,
             ),
             patch(
-                "ambientweather2sqlite.daemon.create_metadata",
-                return_value=create_metadata_result,
+                "ambientweather2sqlite.daemon.fetch_metadata",
+                return_value=MetadataSnapshot.from_display(*create_metadata_result)
+                if create_metadata_result[0]
+                else None,
             ),
             patch(
                 "ambientweather2sqlite.daemon.publish_message",
@@ -402,8 +400,8 @@ class TestDaemonAlerts(TestCase):
                 return_value=Mock(),
             ),
             patch(
-                "ambientweather2sqlite.daemon.create_metadata",
-                return_value=({}, {}),
+                "ambientweather2sqlite.daemon.fetch_metadata",
+                return_value=None,
             ),
             patch(
                 "ambientweather2sqlite.daemon.AlertNotifier",
@@ -444,8 +442,8 @@ class TestDaemonAlerts(TestCase):
                 return_value=Mock(),
             ),
             patch(
-                "ambientweather2sqlite.daemon.create_metadata",
-                return_value=({}, {}),
+                "ambientweather2sqlite.daemon.fetch_metadata",
+                return_value=None,
             ),
             patch(
                 "ambientweather2sqlite.daemon.AlertNotifier",
@@ -483,8 +481,8 @@ class TestDaemonAlerts(TestCase):
                 return_value=Mock(),
             ),
             patch(
-                "ambientweather2sqlite.daemon.create_metadata",
-                return_value=({}, {}),
+                "ambientweather2sqlite.daemon.fetch_metadata",
+                return_value=None,
             ),
             patch(
                 "ambientweather2sqlite.daemon.AlertNotifier",
@@ -555,8 +553,8 @@ class TestDaemonRediscovery(TestCase):
                 return_value=mocks["logger"],
             ),
             patch(
-                "ambientweather2sqlite.daemon.create_metadata",
-                return_value=({}, {}),
+                "ambientweather2sqlite.daemon.fetch_metadata",
+                return_value=None,
             ),
             patch("ambientweather2sqlite.daemon.Server", return_value=mocks["server"]),
             patch(
@@ -723,7 +721,7 @@ class TestStartDaemon(TestCase):
                         return_value=logger,
                     ),
                     patch(
-                        "ambientweather2sqlite.daemon.create_metadata",
+                        "ambientweather2sqlite.daemon.fetch_metadata",
                         side_effect=error,
                     ),
                     patch(
@@ -753,8 +751,8 @@ class TestStartDaemon(TestCase):
                 return_value=logger,
             ),
             patch(
-                "ambientweather2sqlite.daemon.create_metadata",
-                return_value=({"tempf": "Outdoor Temperature"}, {}),
+                "ambientweather2sqlite.daemon.fetch_metadata",
+                return_value=MetadataSnapshot({"tempf": "Outdoor Temperature"}),
             ) as mock_create_metadata,
             patch(
                 "ambientweather2sqlite.daemon.Server",
@@ -830,8 +828,8 @@ class TestStartDaemon(TestCase):
                 return_value=logger,
             ),
             patch(
-                "ambientweather2sqlite.daemon.create_metadata",
-                return_value=({"tempf": "Outdoor Temperature"}, {}),
+                "ambientweather2sqlite.daemon.fetch_metadata",
+                return_value=MetadataSnapshot({"tempf": "Outdoor Temperature"}),
             ),
             patch(
                 "ambientweather2sqlite.station_http.mureq.get", return_value="<html />"
@@ -881,8 +879,8 @@ class TestStartDaemon(TestCase):
                 return_value=logger,
             ),
             patch(
-                "ambientweather2sqlite.daemon.create_metadata",
-                return_value=({}, {}),
+                "ambientweather2sqlite.daemon.fetch_metadata",
+                return_value=None,
             ),
             patch(
                 "ambientweather2sqlite.station_http.mureq.get",
@@ -921,7 +919,7 @@ class TestStartDaemon(TestCase):
                 return_value=logger,
             ),
             patch(
-                "ambientweather2sqlite.daemon.create_metadata",
+                "ambientweather2sqlite.daemon.fetch_metadata",
                 side_effect=HTTPException("metadata down"),
             ),
             patch("ambientweather2sqlite.daemon.Server", return_value=server),
@@ -969,8 +967,8 @@ class TestStartDaemon(TestCase):
                 return_value=logger,
             ),
             patch(
-                "ambientweather2sqlite.daemon.create_metadata",
-                return_value=({}, {}),
+                "ambientweather2sqlite.daemon.fetch_metadata",
+                return_value=None,
             ),
             patch(
                 "ambientweather2sqlite.station_http.mureq.get", return_value="<html />"
@@ -1019,8 +1017,8 @@ class TestStartDaemon(TestCase):
                 return_value=logger,
             ),
             patch(
-                "ambientweather2sqlite.daemon.create_metadata",
-                return_value=({}, {}),
+                "ambientweather2sqlite.daemon.fetch_metadata",
+                return_value=None,
             ),
             patch(
                 "ambientweather2sqlite.station_http.mureq.get", return_value="<html />"
@@ -1071,8 +1069,8 @@ class TestStartDaemon(TestCase):
                 return_value=logger,
             ),
             patch(
-                "ambientweather2sqlite.daemon.create_metadata",
-                return_value=({}, {}),
+                "ambientweather2sqlite.daemon.fetch_metadata",
+                return_value=None,
             ),
             patch(
                 "ambientweather2sqlite.station_http.mureq.get", side_effect=TimeoutError
@@ -1113,8 +1111,8 @@ class TestStartDaemon(TestCase):
                 return_value=logger,
             ),
             patch(
-                "ambientweather2sqlite.daemon.create_metadata",
-                return_value=({}, {}),
+                "ambientweather2sqlite.daemon.fetch_metadata",
+                return_value=None,
             ),
             patch(
                 "ambientweather2sqlite.station_http.mureq.get",
@@ -1346,8 +1344,8 @@ class TestStartDaemonStaleDedup(TestCase):
                 return_value=Mock(),
             ),
             patch(
-                "ambientweather2sqlite.daemon.create_metadata",
-                return_value=({}, {}),
+                "ambientweather2sqlite.daemon.fetch_metadata",
+                return_value=None,
             ),
             patch(
                 "ambientweather2sqlite.station_http.mureq.get", return_value="<html />"

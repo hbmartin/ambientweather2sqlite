@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from .metadata_snapshot import MetadataSnapshot
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
@@ -21,7 +23,22 @@ class MetadataRefreshState:
     units: ColumnUnitMap
     stale: bool = False
     observed_names: set[str] = field(default_factory=set)
+    snapshot: MetadataSnapshot | None = None
     _last_attempt: int = field(default=-1, init=False)
+
+    def __post_init__(self) -> None:
+        """Treat imported display fields as unverified until fetched again."""
+        if self.snapshot is None:
+            self.snapshot = MetadataSnapshot.from_display(self.labels, self.units)
+
+    def apply(self, snapshot: MetadataSnapshot) -> None:
+        """Update the display maps while retaining the individual field evidence."""
+        snapshot.units = dict(snapshot.units)
+        self.snapshot = snapshot
+        self.labels.clear()
+        self.labels.update(snapshot.display_labels())
+        self.units.clear()
+        self.units.update(snapshot.units)
 
     def observe(self, data: LiveData) -> None:
         """Validate freshness against the latest accepted receiver page."""
@@ -29,12 +46,11 @@ class MetadataRefreshState:
         if not self.observed_names.issubset(self.labels):
             self.stale = True
 
-    def relocate(self, *, verified: bool) -> None:
-        """Keep the last snapshot only when the existing identity matched."""
-        if not verified:
-            self.labels.clear()
-            self.units.clear()
-            self.observed_names.clear()
+    def relocate(self, *, verified_mac: str | None) -> None:
+        """Keep only fields acquired with positive evidence for this receiver."""
+        if self.snapshot is not None:
+            self.snapshot.retain_verified(verified_mac)
+            self.apply(self.snapshot)
         self.stale = True
 
     def refresh_if_due(

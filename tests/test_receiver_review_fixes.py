@@ -8,6 +8,7 @@ import logging
 import os
 import tempfile
 import threading
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -28,9 +29,9 @@ from ambientweather2sqlite.exceptions import ReceiverIdentityMismatch
 from ambientweather2sqlite.metadata import (
     create_metadata,
     metadata_path,
-    write_metadata_from_database,
 )
 from ambientweather2sqlite.metadata_refresh import MetadataRefreshState
+from ambientweather2sqlite.metadata_snapshot import MetadataSnapshot
 from ambientweather2sqlite.models import RediscoveryConfig
 from ambientweather2sqlite.receiver_state import (
     legacy_receiver_state_path,
@@ -71,16 +72,16 @@ class TestReceiverPriority(TestCase):
         order = []
         original_wait = gate._condition.wait_for
 
-        def wait(predicate, timeout=None) -> bool:
+        def wait(predicate: Callable[[], bool], timeout: float | None = None) -> bool:
             if local.tag in queued:
                 queued[local.tag].set()
             return original_wait(predicate, timeout)
 
-        def get(url, **_kwargs: object) -> str:
+        def get(url: str, **_kwargs: object) -> str:
             order.append(url.rsplit("/", 1)[1])
             return _PAGE
 
-        def verify(_url) -> None:
+        def verify(_url: str) -> None:
             verifying.set()
             if not release.wait(timeout=3):
                 raise TimeoutError
@@ -141,17 +142,19 @@ class TestMetadataCoordination(TestCase):
         labels, units = {"outTemp": "Old"}, {"outTemp": "fahrenheit"}
         state = MetadataRefreshState(labels, units)
         state.observe({"outTemp": 72.5})
-        state.relocate(verified=True)
+        state.snapshot.label_macs["outTemp"] = _MAC
+        state.snapshot.unit_macs["outTemp"] = _MAC
+        state.relocate(verified_mac=_MAC)
         failed = Mock(return_value=False)
         state.refresh_if_due(2, failed, force=True)
         self.assertTrue(state.stale)
-        self.assertEqual(labels, {"outTemp": "Old"})
+        self.assertEqual(labels, {"outTemp": "Old (degF)"})
         self.assertEqual(units, {"outTemp": "fahrenheit"})
         failed.assert_called_once_with({"outTemp"})
-        state.relocate(verified=False)
-        self.assertEqual(labels, {})
+        state.relocate(verified_mac=None)
+        self.assertEqual(labels, {"outTemp": "outTemp"})
         self.assertEqual(units, {})
-        self.assertEqual(state.observed_names, set())
+        self.assertEqual(state.observed_names, {"outTemp"})
 
     def test_all_triggers_share_one_attempt_and_incomplete_success_remains_stale(self):
         labels = {"other": "Other"}
@@ -203,7 +206,11 @@ class TestMetadataCoordination(TestCase):
             ),
             patch.object(daemon, "_refresh_metadata", side_effect=refresh),
             patch.object(
-                daemon, "create_metadata", return_value=({"other": "Other"}, {})
+                daemon,
+                "fetch_metadata",
+                return_value=MetadataSnapshot(
+                    {"other": "Other"}, sensor_names={"outTemp"}
+                ),
             ) as metadata,
             patch.object(daemon, "insert_observation", return_value=[]),
             patch.object(
@@ -226,41 +233,34 @@ class TestMetadataCoordination(TestCase):
                 interactive=False,
             )
         self.assertEqual(attempts, [(1, set()), (10, {"outTemp"})])
-        self.assertEqual(labels, {"outTemp": "Old"})
-        self.assertEqual(units, {"outTemp": "F"})
+        self.assertEqual(labels, {"other": "Other", "outTemp": "outTemp"})
+        self.assertEqual(units, {})
         metadata.assert_called_once()
 
-    def test_incomplete_response_does_not_modify_database_or_sidecar(self):
+    def test_partial_response_preserves_prior_fields_and_saves_available_metadata(
+        self,
+    ) -> None:
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         database = str(directory / "station.db")
         create_database_if_not_exists(database)
         persist_sensor_metadata(database, {"outTemp": "Old"}, {"outTemp": "fahrenheit"})
-        write_metadata_from_database(database, _A)
-        old_rows = query_sensor_metadata(database)
-        old_sidecar = metadata_path(database).read_bytes()
-        diagnostics = []
-        with (
-            patch(
-                "ambientweather2sqlite.station_http.mureq.get",
-                side_effect=[_OTHER_PAGE, "<html/>"],
-            ),
-            patch("builtins.print") as output,
+        with patch(
+            "ambientweather2sqlite.station_http.mureq.get",
+            side_effect=[_OTHER_PAGE, "<html/>"],
         ):
-            self.assertEqual(
-                create_metadata(
-                    database,
-                    _A,
-                    expected_sensor_names={"outTemp"},
-                    on_error=diagnostics.append,
-                ),
-                ({}, {}),
+            labels, units = create_metadata(
+                database, _A, expected_sensor_names={"outTemp"}
             )
-        output.assert_not_called()
-        self.assertEqual(query_sensor_metadata(database), old_rows)
-        self.assertEqual(metadata_path(database).read_bytes(), old_sidecar)
+        self.assertEqual(labels, {"other": "Other", "outTemp": "Old (degF)"})
+        self.assertEqual(units, {"outTemp": "fahrenheit"})
         self.assertEqual(
-            diagnostics, ["Metadata incomplete; missing sensor labels: outTemp"]
+            query_sensor_metadata(database),
+            [
+                ("other", "other", "Other", None),
+                ("outTemp", "outTemp", "Old", "fahrenheit"),
+            ],
         )
+        self.assertTrue(metadata_path(database).exists())
 
 
 class TestReadOnlyIdentity(TestCase):
@@ -332,7 +332,7 @@ class TestReadOnlyIdentity(TestCase):
         legacy = legacy_receiver_state_path(self.database)
         save_receiver_identity(legacy, _A, _MAC)
         with (
-            patch.object(daemon, "create_metadata", return_value=({}, {})),
+            patch.object(daemon, "fetch_metadata", return_value=None),
             patch.object(daemon, "_collect_forever") as collect,
         ):
             daemon._serve_station(
