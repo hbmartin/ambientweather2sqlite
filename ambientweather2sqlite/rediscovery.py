@@ -12,6 +12,7 @@ from urllib.parse import urlparse
 
 from .arp import get_mac_address
 from .exceptions import ReceiverIdentityMismatch
+from .receiver_diagnostics import format_receiver_mismatch
 from .receiver_state import (
     legacy_receiver_state_path,
     load_receiver_identity,
@@ -118,6 +119,7 @@ class StationRediscovery:
     legacy_state_path: Path | None = None
     migrate_legacy: bool = False
     log_mismatches: bool = True
+    config_path: Path | None = None
     relocation_verified: bool = field(default=False, init=False)
     _last_scan: float = field(default=float("-inf"), init=False)
     _configured_url: str = field(init=False)
@@ -174,7 +176,14 @@ class StationRediscovery:
                 or now - self._last_mismatch_warning >= _RESCAN_COOLDOWN_SECONDS
             ):
                 if self.log_mismatches:
-                    self.logger.warning("%s", ReceiverIdentityMismatch(*mismatch))
+                    self.logger.warning(
+                        "%s",
+                        format_receiver_mismatch(
+                            ReceiverIdentityMismatch(*mismatch),
+                            self.config_path,
+                            include_guidance=self._last_mismatch is None,
+                        ),
+                    )
                 self._last_mismatch_warning = now
             self._last_mismatch = mismatch
         raise ReceiverIdentityMismatch(*mismatch)
@@ -251,6 +260,7 @@ def create_rediscovery(  # noqa: PLR0913
     *,
     migrate_legacy: bool = False,
     log_mismatches: bool = True,
+    config_path: Path | None = None,
 ) -> StationRediscovery | None:
     """Load a database's identity only when rediscovery is enabled."""
     if not config.enabled:
@@ -263,6 +273,7 @@ def create_rediscovery(  # noqa: PLR0913
         legacy_state_path=legacy_receiver_state_path(database_path),
         migrate_legacy=migrate_legacy,
         log_mismatches=log_mismatches,
+        config_path=config_path,
     )
 
 

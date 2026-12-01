@@ -152,9 +152,9 @@ class TestMetadataCoordination(TestCase):
         self.assertEqual(units, {"outTemp": "fahrenheit"})
         failed.assert_called_once_with({"outTemp"})
         state.relocate(verified_mac=None)
-        self.assertEqual(labels, {"outTemp": "outTemp"})
+        self.assertEqual(labels, {})
         self.assertEqual(units, {})
-        self.assertEqual(state.observed_names, {"outTemp"})
+        self.assertEqual(state.observed_names, set())
 
     def test_all_triggers_share_one_attempt_and_incomplete_success_remains_stale(self):
         labels = {"other": "Other"}

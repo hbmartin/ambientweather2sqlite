@@ -24,15 +24,20 @@ class MetadataRefreshState:
     stale: bool = False
     observed_names: set[str] = field(default_factory=set)
     snapshot: MetadataSnapshot | None = None
+    database_seed_allowed: bool = field(init=False)
     _last_attempt: int = field(default=-1, init=False)
 
     def __post_init__(self) -> None:
         """Treat imported display fields as unverified until fetched again."""
+        self.database_seed_allowed = self.snapshot is None and not (
+            self.labels or self.units
+        )
         if self.snapshot is None:
             self.snapshot = MetadataSnapshot.from_display(self.labels, self.units)
 
     def apply(self, snapshot: MetadataSnapshot) -> None:
         """Update the display maps while retaining the individual field evidence."""
+        self.database_seed_allowed = False
         snapshot.units = dict(snapshot.units)
         self.snapshot = snapshot
         self.labels.clear()
@@ -48,6 +53,11 @@ class MetadataRefreshState:
 
     def relocate(self, *, verified_mac: str | None) -> None:
         """Keep only fields acquired with positive evidence for this receiver."""
+        self.database_seed_allowed = False
+        if verified_mac is None:
+            self.observed_names.clear()
+            if self.snapshot is not None:
+                self.snapshot.sensor_names.clear()
         if self.snapshot is not None:
             self.snapshot.retain_verified(verified_mac)
             self.apply(self.snapshot)

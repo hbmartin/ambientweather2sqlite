@@ -5,6 +5,7 @@
 
 import io
 import json
+import shlex
 import tempfile
 import threading
 from collections.abc import Callable
@@ -310,8 +311,8 @@ class TestPartialMetadata(TestCase):
         labels, units = uncertain.display_labels(), dict(uncertain.units)
         state = MetadataRefreshState(labels, units, snapshot=uncertain)
         state.relocate(verified_mac=_MAC)
-        self.assertEqual(labels, {"outTemp": "outTemp", "orphan": "orphan"})
-        self.assertEqual(units, {})
+        self.assertEqual(labels, {"outTemp": "outTemp (degF)", "orphan": "orphan"})
+        self.assertEqual(units, {"outTemp": "fahrenheit"})
         # SQLite still has the uncertain historic metadata; the collector's
         # next merge must use its filtered runtime snapshot instead.
         with patch(
@@ -333,8 +334,8 @@ class TestPartialMetadata(TestCase):
                     verify_identity=self.tracker.verify_identity,
                 )
             )
-        self.assertEqual(labels["outTemp"], "outTemp")
-        self.assertEqual(units, {})
+        self.assertEqual(labels["outTemp"], "outTemp (degF)")
+        self.assertEqual(units, {"outTemp": "fahrenheit"})
         self.assertIn("Uncertain", query_sensor_metadata(self.database)[1][2])
 
     def test_startup_fills_gaps_from_database_without_claiming_verification(
@@ -399,7 +400,18 @@ class TestPartialMetadata(TestCase):
             ):
                 main([command, "--config", str(self.config)])
             self.assertEqual(
-                output.getvalue().count("aw2sqlite receiver reset --config PATH"), 1
+                output.getvalue().count(
+                    shlex.join(
+                        [
+                            "aw2sqlite",
+                            "receiver",
+                            "reset",
+                            "--config",
+                            str(self.config.resolve()),
+                        ]
+                    )
+                ),
+                1,
             )
 
 

@@ -52,6 +52,14 @@ UNIT_TO_DEVICE_CLASS: dict[Units, str | None] = {
     Units.WIND_DIRECTION: None,
 }
 
+_DEVICE_CLASS_UNITS: dict[str, frozenset[str]] = {
+    "temperature": frozenset({"°C", "°F"}),
+    "humidity": frozenset({"%"}),
+    "pressure": frozenset({"hPa", "inHg", "mmHg"}),
+    "wind_speed": frozenset({"m/s", "km/h", "ft/s", "mph", "kn"}),
+    "pm25": frozenset({"µg/m³"}),
+}
+
 
 def _display_name(label: str) -> str:
     """Strip the trailing " (unit)" suffix that create_metadata appends."""
@@ -116,6 +124,8 @@ def _sensor_attributes(
         unit_category is not None
         and (device_class := UNIT_TO_DEVICE_CLASS.get(unit_category)) is not None
     ):
+        if ha_unit not in _DEVICE_CLASS_UNITS[device_class]:
+            return {}
         attributes["device_class"] = device_class
     return attributes
 
