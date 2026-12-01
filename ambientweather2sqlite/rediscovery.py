@@ -12,6 +12,7 @@ from urllib.parse import urlparse
 
 from .arp import get_mac_address
 from .exceptions import ReceiverIdentityMismatch
+from .models import ReceiverIdentityState
 from .receiver_diagnostics import format_receiver_mismatch
 from .receiver_state import (
     legacy_receiver_state_path,
@@ -126,6 +127,7 @@ class StationRediscovery:
     _temporary_identity: bool = field(default=False, init=False)
     _identity_lock: Lock = field(default_factory=Lock, init=False, repr=False)
     _last_mismatch: tuple[str, str, str] | None = field(default=None, init=False)
+    _conflict_generation: int = field(default=0, init=False)
     _last_mismatch_warning: float = field(default=float("-inf"), init=False)
 
     def __post_init__(self) -> None:
@@ -162,6 +164,15 @@ class StationRediscovery:
         with self._identity_lock:
             return self._last_mismatch is None
 
+    def identity_state(self) -> ReceiverIdentityState:
+        """Sample identity and conflict history without a neighbor lookup."""
+        with self._identity_lock:
+            return ReceiverIdentityState(
+                self.mac_address,
+                self._last_mismatch is not None,
+                self._conflict_generation,
+            )
+
     def verify_identity(self, url: str) -> str | None:
         """Check the actual fetched URL against a snapshot of session identity."""
         with self._identity_lock:
@@ -174,6 +185,7 @@ class StationRediscovery:
                 self._last_mismatch = None
             if mac is None or mac == expected:
                 return mac
+            self._conflict_generation += 1
             mismatch = (url, expected, mac)
             now = time.monotonic()
             if (
@@ -282,13 +294,18 @@ def create_rediscovery(  # noqa: PLR0913
     )
 
 
-def identity_verifier(config: AppConfig) -> IdentityVerifier | None:
-    """Build a read-only verifier; one-off commands own their diagnostics."""
-    tracker = create_rediscovery(
+def identity_tracker(config: AppConfig) -> StationRediscovery | None:
+    """Build a read-only tracker; one-off commands own their diagnostics."""
+    return create_rediscovery(
         config.rediscovery,
         config.live_data_url,
         config.database_path,
         logging.getLogger("ambientweather2sqlite"),
         log_mismatches=False,
     )
+
+
+def identity_verifier(config: AppConfig) -> IdentityVerifier | None:
+    """Keep the one-page verifier helper compatible with existing callers."""
+    tracker = identity_tracker(config)
     return tracker.verify_identity if tracker is not None else None

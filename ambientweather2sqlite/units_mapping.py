@@ -25,7 +25,7 @@ LABEL_TO_UNIT: dict[str, Units] = {
     "press": Units.PRESSURE,
     "temp": Units.TEMPERATURE,
     "solar": Units.SOLAR_RADIATION,
-    "pm": Units.PM2_5,
+    "pm2.5": Units.PM2_5,
     "humi": Units.HUMIDITY,
     "winddir": Units.WIND_DIRECTION,
     "wind": Units.WIND,  # this line must be below winddir
@@ -33,6 +33,10 @@ LABEL_TO_UNIT: dict[str, Units] = {
 
 _RAIN_RATE_LABEL = re.compile(r"\b(?:rain|rainfall)[\s_-]*rate\b", re.IGNORECASE)
 _RAIN_UNIT_TO_RATE_UNIT: dict[str, str] = {"in": "in/hr", "mm": "mm/hr"}
+_PM25_LABEL = re.compile(r"(?:^|[\W_])pm(?:2\.5|25)(?=$|[\W_])", re.IGNORECASE)
+_PM25_MASS_UNITS = frozenset(
+    {"microgram / meter ** 3", "ug/m3", "\u03bcg/m³", "\u00b5g/m³"}
+)
 
 # https://github.com/hgrecco/pint/blob/master/pint/default_en.txt
 AW_UNIT_TO_PINT_UNIT: dict[str, str] = {
@@ -70,15 +74,36 @@ PINT_UNIT_TO_AW_UNIT: dict[str, str] = {
 
 
 def match_label_unit(label: str) -> Units | None:
-    """Match a sensor label to its unit category by substring.
+    """Match categories in precedence order, using bounded PM2.5 tokens.
 
     LABEL_TO_UNIT is ordered so that "winddir" matches before "wind".
     """
     normalized_label = label.lower()
     for substr, unit in LABEL_TO_UNIT.items():
-        if substr.lower() in normalized_label:
+        matches = (
+            is_pm25_measurement(label)
+            if unit == Units.PM2_5
+            else substr.lower() in normalized_label
+        )
+        if matches:
             return unit
     return None
+
+
+def is_pm25_measurement(label: str) -> bool:
+    """Recognize PM2.5/PM25 measurements, including separator-delimited suffixes."""
+    return _PM25_LABEL.search(label) is not None
+
+
+def filter_pm25_units(labels: LabelMap, units: ColumnUnitMap) -> ColumnUnitMap:
+    """Suppress historical PM mass units on fields outside the supported category."""
+    return {
+        name: unit
+        for name, unit in units.items()
+        if unit not in _PM25_MASS_UNITS
+        or is_pm25_measurement(name)
+        or is_pm25_measurement(labels.get(name, name))
+    }
 
 
 def is_rain_rate(column: str, label: str) -> bool:

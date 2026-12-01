@@ -413,6 +413,13 @@ as a generic sensor rather than guessing a device class.
 PM2.5 defaults to `ug/m3` when the receiver has no unit selector; an explicit
 selection takes precedence. Discovery publishes the canonical Home Assistant
 unit `μg/m³` (Greek mu, U+03BC), including for the 24-hour average.
+Only fields collected as observations enter online metadata and discovery;
+battery status, receiver IDs, clocks, and editable settings are excluded.
+Disconnected measurements with an unavailable value remain included. PM2.5
+recognition uses bounded `PM2.5` or `PM25` names, including `_24h` suffixes;
+PM10, ppm, and unrelated substrings do not acquire the PM2.5 class or default.
+Historical PM mass units on unsupported fields are suppressed in runtime
+metadata without repairing their stored SQLite or Datasette metadata.
 
 When upgrading an existing installation, changing a rate sensor from `in` to
 `in/h` or from `mm` to `mm/h` can trigger Home Assistant's unit-changed statistics
@@ -421,6 +428,14 @@ repair and pause long-term statistics. Follow the
 If historical readings already represented a rate and only their unit label was
 wrong, choose the option to update the old statistics' unit without converting
 their values.
+
+Existing PM2.5 sensors may also need statistics repair when an upgrade adds a
+unit to a previously unitless sensor or changes its unit spelling. Current Home
+Assistant MQTT versions normalize the two micro characters, so the spelling
+change alone does not always require repair. If Home Assistant reports an issue,
+follow the statistics repair instructions above. When the historical PM2.5
+readings already represented micrograms per cubic meter, update their unit
+without converting the values.
 
 Solar sensors use the station's selected unit to choose their discovery class.
 Supported station options are case-insensitive, so `W/m2`, `LUX`, and `FC`
@@ -510,11 +525,24 @@ relocation permanently disables database gap-fill for that process, preventing
 discarded source metadata from returning. Historical database and Datasette
 metadata remain available.
 
-An identity mismatch temporarily blocks startup gap-fill across collection,
-metadata, and live API requests. Missing MAC information does not clear that
-block. A positive match to the expected MAC restores eligibility only while the
-startup seed window is still open. A successful metadata refresh closes that
-window even when gap-fill was blocked, and a later match cannot reopen it.
+Each metadata fetch records the expected identity and conflict history before
+its two requests. It may be applied or persisted only when the expected identity
+is unchanged and either both responses positively verify that MAC, or no conflict
+was active initially and none occurred before the request was authorized.
+Another thread's verified match cannot authorize earlier unverified responses.
+Missing MAC information does not clear a conflict. A verified match permits a
+later safe fetch to use startup gap-fill while that window is still open; a
+conflicted fetch can recover immediately if both of its own responses verify
+the expected MAC. A successful safe refresh or any relocation closes the seed
+window for the run.
+
+An unverified metadata refresh after a known conflict remains pending. Existing
+labels, units, and discovery configurations stay in use, and unknown fields are
+displayed by raw name. Observations and their MQTT publication continue, but
+the unsafe metadata does not change stored labels/units or replace the sidecar,
+and it does not publish discovery configurations. The existing retry schedule
+applies, and an otherwise-open startup seed window remains open. Ordinary
+missing-MAC metadata without a conflict remains available.
 
 Both metadata responses must be accepted before any new metadata is persisted or
 applied. Available labels and units are merged independently, preserving existing

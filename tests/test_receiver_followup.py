@@ -87,7 +87,7 @@ class TestIdentityGapFill(TestCase):
             None,
             metadata_state=self.state,
             verify_identity=self.tracker.verify_identity,
-            allow_database_seed=self.tracker.allows_database_seed,
+            identity_state=self.tracker.identity_state,
         )
 
     def test_startup_mismatch_then_missing_macs_does_not_publish_database_fields(
@@ -120,18 +120,19 @@ class TestIdentityGapFill(TestCase):
                 rediscovery_config=None,
                 interactive=False,
             )
-        self.assertEqual(emit.call_args.args[0], {"outHumi": "outHumi"})
+        self.assertEqual(emit.call_args.args[0], {})
         self.assertEqual(observation.call_args.args[2], {"outHumi": 50.0})
-        discovery.assert_called_once()
-        payload = json.loads(discovery.call_args.args[2])
-        self.assertEqual(payload["name"], "outHumi")
-        self.assertNotIn("unit_of_measurement", payload)
-        self.assertNotIn("device_class", payload)
+        discovery.assert_not_called()
         self.assertEqual(self.mac.call_count, 4)
 
     def test_conflict_on_either_metadata_response_survives_missing_macs(self) -> None:
         for mismatch_at in (0, 1):
             with self.subTest(response=mismatch_at):
+                self.tracker = StationRediscovery(
+                    RediscoveryConfig(), _URL, Mock(), mac_address=_MAC
+                )
+                self.state = MetadataRefreshState({}, {})
+                self.assertTrue(self.tracker.allows_database_seed())
                 self.mac.side_effect = [None] * mismatch_at + [_OTHER]
                 with patch(
                     "ambientweather2sqlite.station_http.mureq.get",
@@ -145,11 +146,10 @@ class TestIdentityGapFill(TestCase):
                     "ambientweather2sqlite.station_http.mureq.get",
                     side_effect=[_LIVE, _SETTINGS],
                 ):
-                    self.assertTrue(self._refresh())
-                self.assertEqual(self.state.labels, {"outHumi": "outHumi"})
+                    self.assertFalse(self._refresh())
+                self.assertEqual(self.state.labels, {})
                 self.assertEqual(self.state.units, {})
                 self.assertFalse(self.tracker.allows_database_seed())
-                self.state = MetadataRefreshState({}, {})
 
     def test_verified_recovery_restores_only_an_open_seed_window(self) -> None:
         self._conflict()
@@ -164,7 +164,7 @@ class TestIdentityGapFill(TestCase):
         self.assertEqual(self.state.units, {"outHumi": "percent"})
         self.assertFalse(self.state.database_seed_allowed)
 
-    def test_success_during_conflict_closes_window_before_verified_recovery(
+    def test_unverified_conflict_refresh_preserves_window_until_verified_recovery(
         self,
     ) -> None:
         self._conflict()
@@ -172,16 +172,17 @@ class TestIdentityGapFill(TestCase):
             "ambientweather2sqlite.station_http.mureq.get",
             side_effect=[_LIVE, _SETTINGS],
         ):
-            self.assertTrue(self._refresh())
-        self.assertFalse(self.state.database_seed_allowed)
+            self.assertFalse(self._refresh())
+        self.assertTrue(self.state.database_seed_allowed)
         self._verify_match()
         with patch(
             "ambientweather2sqlite.station_http.mureq.get",
             side_effect=[_LIVE, _SETTINGS],
         ):
             self.assertTrue(self._refresh())
-        self.assertEqual(self.state.labels, {"outHumi": "outHumi"})
-        self.assertEqual(self.state.units, {})
+        self.assertEqual(self.state.labels, {"outHumi": "Stored humidity (%)"})
+        self.assertEqual(self.state.units, {"outHumi": "percent"})
+        self.assertFalse(self.state.database_seed_allowed)
 
     def test_relocation_cannot_be_undone_by_verified_recovery(self) -> None:
         for verified_mac in (None, _MAC):
@@ -262,8 +263,8 @@ class TestIdentityGapFill(TestCase):
                     )
                 finally:
                     release.set()
-                self.assertTrue(future.result(timeout=4))
-            self.assertEqual(self.state.labels, {"outHumi": "outHumi"})
+                self.assertFalse(future.result(timeout=4))
+            self.assertEqual(self.state.labels, {})
             self.assertEqual(self.state.units, {})
 
 

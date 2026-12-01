@@ -29,6 +29,7 @@ from .metadata_snapshot import MetadataSnapshot
 from .models import (
     AlertConfig,
     ColumnUnitMap,
+    IdentityStateReader,
     IdentityVerifier,
     LabelMap,
     LiveData,
@@ -286,6 +287,7 @@ def _refresh_metadata(  # noqa: PLR0913
     observed_sensor_names: Iterable[str] = (),
     verify_identity: IdentityVerifier | None = None,
     allow_database_seed: Callable[[], bool] | None = None,
+    identity_state: IdentityStateReader | None = None,
     metadata_state: MetadataRefreshState | None = None,
 ) -> bool:
     """Refresh persisted metadata and discovery state after schema changes."""
@@ -296,6 +298,7 @@ def _refresh_metadata(  # noqa: PLR0913
             live_data_url,
             previous=None if state.database_seed_allowed else state.snapshot,
             verify_identity=verify_identity,
+            identity_state=identity_state,
             allow_database_seed=allow_database_seed,
             expected_sensor_names=set(observed_sensor_names),
             on_error=logger.info,
@@ -530,7 +533,7 @@ def _collect_forever(  # noqa: PLR0913
             mqtt_config,
             observed_sensor_names=names,
             verify_identity=verify_identity,
-            allow_database_seed=rediscovery.allows_database_seed
+            identity_state=rediscovery.identity_state
             if rediscovery is not None
             else None,
             metadata_state=metadata,
@@ -707,7 +710,7 @@ def _serve_station(  # noqa: PLR0913
             database_path,
             live_data_url,
             verify_identity=verify_identity,
-            allow_database_seed=rediscovery.allows_database_seed
+            identity_state=rediscovery.identity_state
             if rediscovery is not None
             else None,
             on_error=logger.info,

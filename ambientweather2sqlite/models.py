@@ -17,6 +17,18 @@ type QueryParams = dict[str, list[str]]
 
 
 @dataclass(frozen=True, slots=True)
+class ReceiverIdentityState:
+    """Identity and conflict history sampled under the receiver's lock."""
+
+    expected_mac: str | None
+    conflict_active: bool
+    conflict_generation: int
+
+
+type IdentityStateReader = Callable[[], ReceiverIdentityState]
+
+
+@dataclass(frozen=True, slots=True)
 class MqttConfig:
     host: str
     topic: str

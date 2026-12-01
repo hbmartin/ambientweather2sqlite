@@ -32,7 +32,7 @@ from ambientweather2sqlite.metadata import (
 from ambientweather2sqlite.models import AppConfig
 from ambientweather2sqlite.receiver_diagnostics import format_receiver_mismatch
 from ambientweather2sqlite.receiver_state import reset_receiver_identity
-from ambientweather2sqlite.rediscovery import identity_verifier
+from ambientweather2sqlite.rediscovery import identity_tracker, identity_verifier
 
 from .parser import parse_args
 
@@ -216,11 +216,17 @@ def _cmd_metadata(args: argparse.Namespace) -> None:
                 sys.exit(1)
         else:
             errors: list[str] = []
+            tracker = identity_tracker(config)
             try:
                 labels, _ = create_metadata(
                     config.database_path,
                     config.live_data_url,
-                    verify_identity=identity_verifier(config),
+                    verify_identity=tracker.verify_identity
+                    if tracker is not None
+                    else None,
+                    identity_state=tracker.identity_state
+                    if tracker is not None
+                    else None,
                     on_error=errors.append,
                 )
             except (ReceiverIdentityMismatch,) as error:  # noqa: B013
