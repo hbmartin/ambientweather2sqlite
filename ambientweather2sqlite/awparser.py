@@ -250,4 +250,5 @@ def extract_units(html_content: str) -> dict[Units, str]:
         found_units[Units.HUMIDITY] = "%"
     if Units.WIND_DIRECTION not in found_units:
         found_units[Units.WIND_DIRECTION] = "°"
+    found_units.setdefault(Units.PM2_5, "ug/m3")
     return found_units

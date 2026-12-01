@@ -32,7 +32,7 @@ AW_UNIT_TO_HA_UNIT: dict[str, str] = {
     "lux": "lx",
     "w/m2": "W/m²",
     "fc": "fc",
-    "ug/m3": "µg/m³",
+    "ug/m3": "μg/m³",
     "%": "%",
     "°": "°",
 }
@@ -57,7 +57,7 @@ _DEVICE_CLASS_UNITS: dict[str, frozenset[str]] = {
     "humidity": frozenset({"%"}),
     "pressure": frozenset({"hPa", "inHg", "mmHg"}),
     "wind_speed": frozenset({"m/s", "km/h", "ft/s", "mph", "kn"}),
-    "pm25": frozenset({"µg/m³"}),
+    "pm25": frozenset({"μg/m³"}),
 }
 
 
@@ -124,7 +124,7 @@ def _sensor_attributes(
         unit_category is not None
         and (device_class := UNIT_TO_DEVICE_CLASS.get(unit_category)) is not None
     ):
-        if ha_unit not in _DEVICE_CLASS_UNITS[device_class]:
+        if ha_unit not in _DEVICE_CLASS_UNITS.get(device_class, frozenset()):
             return {}
         attributes["device_class"] = device_class
     return attributes

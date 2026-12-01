@@ -105,5 +105,6 @@ class TestAwparser(TestCase):
                 Units.PRESSURE: "inhg",
                 Units.HUMIDITY: "%",
                 Units.WIND_DIRECTION: "°",
+                Units.PM2_5: "ug/m3",
             },
         )

@@ -472,6 +472,7 @@ class TestReceiverCollection(TestCase):
             _B,
             previous=MetadataSnapshot(sensor_names={"outTemp"}),
             verify_identity=tracker.verify_identity,
+            allow_database_seed=tracker.allows_database_seed,
             expected_sensor_names={"outTemp"},
             on_error=self.logger.info,
             priority="collector",
