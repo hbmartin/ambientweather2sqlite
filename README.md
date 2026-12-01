@@ -407,6 +407,9 @@ length units to hourly units when supplied with older rate metadata.
 Rainfall sensors with missing, unrecognized, or incompatible units are published
 as generic sensors without a device class or unit; their readings still use the
 same observation topic.
+Temperature, humidity, pressure, wind-speed, and PM2.5 device classes likewise
+require compatible known units. A raw-name fallback without a unit is published
+as a generic sensor rather than guessing a device class.
 
 When upgrading an existing installation, changing a rate sensor from `in` to
 `in/h` or from `mm` to `mm/h` can trigger Home Assistant's unit-changed statistics
@@ -491,10 +494,18 @@ including `/health`, continue independently. Relocation immediately refreshes
 labels, units, and MQTT discovery even when sensor fields have not changed. A
 positive match to the existing MAC retains only labels and units whose acquisition
 was positively verified against that MAC; an unverified fallback clears all old
-labels and units. Verification is tracked separately for each field in memory.
+labels, units, and sensor names before reading the new receiver. Verification is
+tracked separately for each field in memory. An unverified update with an exactly
+unchanged label or unit keeps that field's existing evidence; a changed value
+loses it until positively verified again.
 A label uses its live-page identity evidence; a unit requires both metadata pages
 to match the same MAC. Metadata loaded from SQLite has no verification provenance.
-It may fill gaps at startup but is not restored into memory after relocation.
+It may fill gaps only for sensor names in the current receiver update, so retired
+database sensors do not add startup discovery entries. Failed startup fetches
+leave gap-fill available until the first successful metadata refresh. Any
+relocation permanently disables database gap-fill for that process, preventing
+discarded source metadata from returning. Historical database and Datasette
+metadata remain available.
 
 Both metadata responses must be accepted before any new metadata is persisted or
 applied. Available labels and units are merged independently, preserving existing
@@ -533,8 +544,13 @@ status lines are compact and bounded by terminal width; full mismatch and
 metadata diagnostics remain in the daemon log. Wrapped observation rows are
 counted when clearing the display. Captured output remains append-only.
 One-off commands report a mismatch once, without promising automatic rediscovery.
-Detailed mismatch diagnostics also include conditional receiver-replacement/reset
-guidance; compact terminal statuses and the generic API error remain unchanged.
+The first daemon warning in each mismatch episode includes conditional
+receiver-replacement/reset guidance; subsequent paced warnings contain only the
+mismatch details. A positively verified match starts a new episode. CLI guidance
+uses the selected configuration's resolved path with POSIX shell quoting, or
+PowerShell quoting on Windows. Library callers without a config path receive
+path-neutral instructions to use the collector's configuration. Compact terminal
+statuses and the generic API error remain unchanged.
 
 After replacing a receiver or deliberately changing its MAC, stop the collector,
 confirm the configured URL selects the intended receiver, then run:

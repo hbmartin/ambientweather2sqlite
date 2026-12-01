@@ -38,6 +38,7 @@ from .models import (
     RediscoveryConfig,
 )
 from .mqtt import MqttError, publish, publish_message
+from .receiver_diagnostics import format_receiver_mismatch
 from .recovery import monitor_collection
 from .rediscovery import StationRediscovery, create_rediscovery
 from .station_http import station_get
@@ -163,7 +164,10 @@ def _sigterm_handler(logger: logging.Logger | None = None) -> Generator[None]:
 
 
 def fetch_once(
-    live_data_url: str, *, verify_identity: IdentityVerifier | None = None
+    live_data_url: str,
+    *,
+    verify_identity: IdentityVerifier | None = None,
+    config_path: Path | None = None,
 ) -> None:
     """Fetch a single observation and print it without writing to the DB."""
     try:
@@ -171,6 +175,9 @@ def fetch_once(
         live_data = extract_values(body)
     except (TimeoutError,):
         print("Error: Weather station timed out.", file=sys.stderr)
+        sys.exit(1)
+    except (ReceiverIdentityMismatch,) as error:
+        print(f"Error: {format_receiver_mismatch(error, config_path)}", file=sys.stderr)
         sys.exit(1)
     except (HTTPException,) as e:
         print(f"Error: {e}", file=sys.stderr)
@@ -286,7 +293,7 @@ def _refresh_metadata(  # noqa: PLR0913
         snapshot = fetch_metadata(
             database_path,
             live_data_url,
-            previous=state.snapshot,
+            previous=None if state.database_seed_allowed else state.snapshot,
             verify_identity=verify_identity,
             expected_sensor_names=set(observed_sensor_names),
             on_error=logger.info,
@@ -615,6 +622,7 @@ def start_daemon(  # noqa: PLR0913
     rediscovery_config: RediscoveryConfig | None = None,
     recovery_config: RecoveryConfig | None = None,
     interactive: bool | None = None,
+    config_path: Path | None = None,
 ) -> None:
     # A non-tty stdout (Docker, systemd, launchd, a redirect) can't overwrite
     # lines, so the live countdown/observation redraw would otherwise pile up
@@ -654,6 +662,7 @@ def start_daemon(  # noqa: PLR0913
                 mqtt_config=mqtt_config,
                 rediscovery_config=rediscovery_config,
                 interactive=interactive,
+                config_path=config_path,
             )
     except (KeyboardInterrupt,):
         print(f"\nStopping... results saved to {database_path}")
@@ -673,6 +682,7 @@ def _serve_station(  # noqa: PLR0913
     mqtt_config: MqttConfig | None,
     rediscovery_config: RediscoveryConfig | None,
     interactive: bool,
+    config_path: Path | None = None,
 ) -> None:
     """Initialize metadata and the API, then collect until interrupted."""
     labels: dict[str, str] = {}
@@ -683,6 +693,7 @@ def _serve_station(  # noqa: PLR0913
         database_path,
         logger,
         migrate_legacy=True,
+        config_path=config_path,
     )
     verify_identity = rediscovery.verify_identity if rediscovery is not None else None
     snapshot = None

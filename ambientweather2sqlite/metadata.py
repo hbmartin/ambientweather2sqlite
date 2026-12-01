@@ -171,7 +171,11 @@ def fetch_metadata(  # noqa: PLR0913
         database_path, update.raw_labels, update.units, sensor_names=update.sensor_names
     )
     if previous is None:
-        rows = query_sensor_metadata(database_path)
+        rows = [
+            row
+            for row in query_sensor_metadata(database_path)
+            if row[0] in update.sensor_names
+        ]
         previous = MetadataSnapshot(
             {name: label for name, _, label, _ in rows if label is not None},
             {name: unit for name, _, _, unit in rows if unit is not None},

@@ -30,6 +30,7 @@ from ambientweather2sqlite.metadata import (
     write_metadata_from_database,
 )
 from ambientweather2sqlite.models import AppConfig
+from ambientweather2sqlite.receiver_diagnostics import format_receiver_mismatch
 from ambientweather2sqlite.receiver_state import reset_receiver_identity
 from ambientweather2sqlite.rediscovery import identity_verifier
 
@@ -95,6 +96,7 @@ def _cmd_serve(args: argparse.Namespace) -> None:
         alert_config=config.alerts,
         rediscovery_config=config.rediscovery,
         recovery_config=config.recovery,
+        config_path=config_path.resolve(),
     )
 
 
@@ -111,6 +113,7 @@ def _cmd_once(args: argparse.Namespace) -> None:
     fetch_once(
         config.live_data_url,
         verify_identity=identity_verifier(config),
+        config_path=config_path.resolve(),
     )
 
 
@@ -221,7 +224,11 @@ def _cmd_metadata(args: argparse.Namespace) -> None:
                     on_error=errors.append,
                 )
             except (ReceiverIdentityMismatch,) as error:  # noqa: B013
-                print(f"Metadata refresh failed: {error}", file=sys.stderr)
+                message = format_receiver_mismatch(error, config_path.resolve())
+                print(
+                    f"Metadata refresh failed: {message}",
+                    file=sys.stderr,
+                )
                 sys.exit(1)
             if not labels:
                 detail = f": {errors[-1]}" if errors else ""

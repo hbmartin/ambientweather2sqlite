@@ -191,6 +191,7 @@ class TestMainServe(TestCase):
             alert_config=None,
             rediscovery_config=RediscoveryConfig(),
             recovery_config=RecoveryConfig(),
+            config_path=resolved_config_path.resolve(),
         )
 
     @patch("ambientweather2sqlite.cli.commands.start_daemon")
@@ -229,6 +230,7 @@ class TestMainServe(TestCase):
             alert_config=None,
             rediscovery_config=RediscoveryConfig(),
             recovery_config=RecoveryConfig(),
+            config_path=resolved_config_path.resolve(),
         )
 
 
@@ -254,7 +256,9 @@ class TestMainOnce(TestCase):
         main(["once"])
 
         mock_fetch_once.assert_called_once_with(
-            "http://127.0.0.1/livedata.htm", verify_identity=ANY
+            "http://127.0.0.1/livedata.htm",
+            verify_identity=ANY,
+            config_path=Path("config.toml").resolve(),
         )
 
 

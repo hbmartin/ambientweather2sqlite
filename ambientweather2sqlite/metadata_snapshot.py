@@ -31,7 +31,7 @@ class MetadataSnapshot:
 
     def display_labels(self) -> LabelMap:
         """Render known labels or raw names with their current unit suffixes."""
-        labels = {}
+        labels: LabelMap = {}
         for name in sorted(self.sensor_names | self.raw_labels.keys()):
             label = self.raw_labels.get(name, name)
             if (unit := self.units.get(name)) is not None:
@@ -48,14 +48,15 @@ class MetadataSnapshot:
             dict(self.label_macs),
             dict(self.unit_macs),
         )
-        for values, evidence, incoming in (
-            (update.raw_labels, result.label_macs, update.label_macs),
-            (update.units, result.unit_macs, update.unit_macs),
+        for values, previous, evidence, incoming in (
+            (update.raw_labels, self.raw_labels, result.label_macs, update.label_macs),
+            (update.units, self.units, result.unit_macs, update.unit_macs),
         ):
-            for name in values:
-                evidence.pop(name, None)
+            for name, value in values.items():
                 if name in incoming:
                     evidence[name] = incoming[name]
+                elif previous.get(name) != value:
+                    evidence.pop(name, None)
         return result
 
     def retain_verified(self, mac: str | None) -> None:
