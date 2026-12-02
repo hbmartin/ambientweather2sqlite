@@ -48,15 +48,14 @@ _AW_UNIT_TO_HA_UNIT_LOWERCASE: dict[str, str] = {
     aw_unit.lower(): ha_unit for aw_unit, ha_unit in AW_UNIT_TO_HA_UNIT.items()
 }
 
-# Unit categories to Home Assistant device_class values; None where HA has
-# no matching device class (wind direction).
+# Supported unit categories to Home Assistant device classes.
 UNIT_TO_DEVICE_CLASS: dict[Units, str | None] = {
     Units.TEMPERATURE: "temperature",
     Units.HUMIDITY: "humidity",
     Units.PRESSURE: "pressure",
     Units.WIND: "wind_speed",
     Units.PM2_5: "pm25",
-    Units.WIND_DIRECTION: None,
+    Units.WIND_DIRECTION: "wind_direction",
 }
 
 _DEVICE_CLASS_UNITS: dict[str, frozenset[str]] = {
@@ -65,6 +64,7 @@ _DEVICE_CLASS_UNITS: dict[str, frozenset[str]] = {
     "pressure": frozenset({"hPa", "inHg", "mmHg"}),
     "wind_speed": frozenset({"m/s", "km/h", "ft/s", "mph", "kn"}),
     "pm25": frozenset({"μg/m³"}),
+    "wind_direction": frozenset({"°"}),
 }
 
 
@@ -118,13 +118,11 @@ def _solar_sensor_attributes(ha_unit: str | None) -> dict[str, str]:
 def _sensor_attributes(
     column: str, label: str, column_to_unit: ColumnUnitMap
 ) -> dict[str, str]:
-    """Resolve unit and device class together for rainfall and solar sensors."""
+    """Resolve compatible units, device classes, and angular state classes."""
     ha_unit = _ha_unit(column, column_to_unit)
-    if is_rain_rate(column, label):
-        return _rain_sensor_attributes(ha_unit, rate=True)
     unit_category = match_label_unit(label, column=column)
     if unit_category == Units.RAINFALL:
-        return _rain_sensor_attributes(ha_unit, rate=False)
+        return _rain_sensor_attributes(ha_unit, rate=is_rain_rate(column, label))
     if unit_category == Units.SOLAR_RADIATION:
         return _solar_sensor_attributes(ha_unit)
     attributes: dict[str, str] = {}
@@ -139,6 +137,8 @@ def _sensor_attributes(
         if ha_unit not in _DEVICE_CLASS_UNITS.get(device_class, frozenset()):
             return {}
         attributes["device_class"] = device_class
+        if unit_category == Units.WIND_DIRECTION:
+            attributes["state_class"] = "measurement_angle"
     return attributes
 
 

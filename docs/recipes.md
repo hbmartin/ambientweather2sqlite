@@ -96,6 +96,10 @@ creates the entities automatically, with names, units, and device classes derive
 from the station's own labels - no YAML entity definitions to write, and the
 retained configs survive a Home Assistant restart.
 
+MQTT discovery requires Home Assistant 2025.4 or newer. Wind and gust direction
+publish `wind_direction` with `measurement_angle` and degree units for circular
+statistics; existing arithmetic statistics are not recomputed.
+
 Sensor values are read from the regular observation topic via a value template,
 so enabling discovery does not add any extra publishing traffic.
 

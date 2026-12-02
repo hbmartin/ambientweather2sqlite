@@ -57,7 +57,7 @@ _STATION_SENSOR_UNITS = (
     ("Solar Radiation", "fc", None, "fc"),
     ("PM2.5", "ug/m3", "pm25", "μg/m³"),
     ("Outdoor Humidity", "%", "humidity", "%"),
-    ("WindDir", "°", None, "°"),
+    ("WindDir", "°", "wind_direction", "°"),
 )
 
 
@@ -91,7 +91,16 @@ class TestBuildDiscoveryMessages(TestCase):
                     original_units = units.copy()
                     topic, body = build_discovery_messages(labels, units, _CONFIG)[0]
                     payload = json.loads(body)
-                    assert_sensor_identity(self, "sensor", topic, payload, _CONFIG)
+                    assert_sensor_identity(
+                        self,
+                        "sensor",
+                        topic,
+                        payload,
+                        _CONFIG,
+                        state_class="measurement_angle"
+                        if device_class == "wind_direction"
+                        else "measurement",
+                    )
                     self.assertEqual(payload["name"], label)
                     self.assertEqual(payload["unit_of_measurement"], ha_unit)
                     if device_class is None:
@@ -380,10 +389,11 @@ class TestBuildDiscoveryMessages(TestCase):
         self.assertEqual(payload["unit_of_measurement"], "hPa")
         self.assertEqual(payload["device_class"], "pressure")
 
-    def test_wind_direction_omits_device_class(self):
+    def test_wind_direction_uses_circular_statistics(self) -> None:
         _topic, payload = _messages_by_column()["winddir"]
 
-        self.assertNotIn("device_class", payload)
+        self.assertEqual(payload["device_class"], "wind_direction")
+        self.assertEqual(payload["state_class"], "measurement_angle")
         self.assertEqual(payload["unit_of_measurement"], "°")
 
     def test_unitless_column_omits_unit_and_device_class(self):

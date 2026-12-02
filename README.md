@@ -151,9 +151,15 @@ Runs the interactive setup wizard. On start, you are offered an automatic networ
 If the scan finds no stations, you can retry or enter the URL manually. If multiple stations are found, you choose which one to use.
 
 Initial discovery and DHCP rediscovery accept a page with at least one parsed
-numeric measurement, including zero. A page whose readings are all unavailable
-can also qualify when its disabled measurement fields appear inside a form named
-`livedata` whose action URL path ends in `livedata.htm` (case-insensitive).
+numeric measurement, including zero. This compatibility shortcut accepts numeric
+fields without station-form evidence, so numeric-only identification remains
+heuristic. A page whose readings are all unavailable can also qualify when its
+disabled measurement fields appear inside a form whose `name` or `id` is
+`livedata` (case-insensitive). Action whitespace is stripped and relative actions
+are resolved against the fetched page; a missing or empty action refers to that
+page. The resolved action's final path segment must equal `livedata.htm`,
+case-insensitively. This supports the missing action in Ambient Weather's
+[published ObserverIP HTML](https://ambientweather.com/faqs/question/tags/tag/WS-0900-IP/).
 Unrelated empty or placeholder-only forms do not qualify. The same fetched page
 supplies this evidence; probing makes no additional request. These checks apply
 to scanning, while collection at the current address continues to retain empty
@@ -391,6 +397,10 @@ or `https://`, and `port` values (top-level and `[mqtt]`) must be in
 
 ### Home Assistant
 
+MQTT discovery requires **Home Assistant 2025.4 or newer**, which supports angular
+statistics for wind direction. There is no legacy discovery mode or automatic
+Home Assistant version negotiation.
+
 With `discovery = true` in the `[mqtt]` table, the daemon publishes one
 retained [MQTT discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery)
 config message per sensor at startup (under
@@ -405,10 +415,14 @@ uses a non-default prefix.
 Rain-rate sensors advertise `precipitation_intensity` with `in/h` or `mm/h`;
 rain totals advertise `precipitation` with `in` or `mm`. Existing discovery
 topics and sensor identifiers are preserved when the collector restarts.
-Wind direction labels (`Wind Direction`, `wind dir`, `winddir`, `windir`, and
-`WindDirection`) use degrees (`°`) without a wind-speed device class. Direction
-aliases take precedence over generic wind and gust keywords; wind-speed readings
-continue to use the selected speed unit.
+Wind and gust direction labels use degrees (`°`) with `device_class:
+wind_direction` and `state_class: measurement_angle`. Home Assistant then uses
+circular means: 350° and 10° average to 0°, rather than 180°.
+Direction matching accepts joined words, underscores, hyphens, ordinary spaces,
+and nonbreaking spaces, as well as the legacy `windir` spelling. Bare “Direction”
+does not imply wind direction without supporting column context. Missing or
+incompatible units remain generic. Wind-speed readings retain their selected
+speed unit and normal measurement statistics.
 
 Successful collector startup refreshes stored metadata from the reachable
 station and republishes discovery when `[mqtt] discovery = true` is configured,
@@ -437,19 +451,33 @@ attribute remain excluded.
 PM2.5 recognition accepts `PM2.5`, `PM25`, `PM 2.5`, `PM-2.5`, and `PM_2.5`,
 with attached `in`, `indoor`, `out`, or `outdoor` suffixes and delimited suffixes
 such as `_24h`. `PM250`, `PM2.50`, and unrelated attached text do not match.
-Specific physical measurement labels take precedence over their device family:
-`PM2.5 Sensor Temperature` uses the selected temperature unit, and
-`TVOC Sensor Humidity` uses percent. This also applies when a column contains
-an AQI token. If the label has no recognized measurement category, the column
-can supply physical context before concentration-family matching.
+An AQI or ppm/ppb ratio indication in the label takes precedence over its physical
+keywords: `Temperature AQI` and `Humidity (ppm)` receive no inferred physical
+unit or device class. Otherwise a specific physical label can override a column's
+AQI marker; `aqi_pm25` labeled “Humidity” still uses percent. A column's index or
+ratio marker prevents concentration inference when the label only identifies a
+concentration or gives no recognized measurement category.
 
-Otherwise, a genuine AQI or ppm/ppb ratio indication in the column or label
-prevents concentration inference. AQI tokens accept separators, including
-underscores, and attached particle/index forms such as `pm25aqi` and `aqipm25`.
+Companion phrases such as `<family> sensor/probe/monitor/module <measurement>`
+identify the measurement after the device description. `Rain Sensor Temperature`
+uses the selected temperature unit, and `Pressure Monitor Humidity` uses percent.
+Wind Chill is temperature. Other unresolved mixed labels retain their existing
+keyword priority; there is no blanket temperature-first or last-word rule. A
+recognized concentration label precedes column fallback; an unrecognized label
+can use a column's physical category before its concentration family. These
+rules normalize matching text without rewriting retained labels or unit strings.
+
+AQI tokens accept separators, including underscores, attached particle/index
+forms such as `pm25aqi` and `aqipm25`, and integer channel or hour suffixes such
+as `aqi2`, `aqi24h`, and `pm25aqi24h`, case-insensitively.
 The `aqin` hardware identifier is not an AQI token: `pm25_in_aqin` remains a
 concentration, and `pm_in_temp_aqin` remains temperature. Actual indices such as
 `aqi_pm25_aqin` stay generic without an inferred unit or device class when their
-labels do not specify a different physical measurement.
+labels do not specify a different physical measurement. AQI fields are unitless
+at runtime: previously saved physical, mass, or unknown units are suppressed.
+Explicit ppm/ppb ratios suppress recognized incompatible physical/mass units,
+but retain supplied ratio units and unknown unit strings. These runtime rules
+do not modify historical database rows.
 
 Historical mass units are suppressed at runtime and in discovery only for
 clearly incompatible fields: indices, explicit ppm/ppb ratios, and recognized
@@ -460,8 +488,8 @@ Known aliases include `ug/m3`, `ug/m³`, `μg/m3`, `µg/m3`, `ug/m^3`, `ug / m3`
 their milligram equivalents, and the spelled-out expressions
 `microgram / meter ** 3` and `milligram / meter ** 3`. Recognition ignores casing
 and surrounding whitespace; retained metadata strings remain unchanged.
-Discovery also accepts padding around existing supported station units. Unknown
-unit strings are preserved in metadata but receive no invented discovery unit.
+Discovery also accepts padding around existing supported station units. Other
+unknown unit strings retain their spelling and receive no invented discovery unit.
 This filtering does not repair stored SQLite or Datasette metadata.
 
 When upgrading an existing installation, changing a rate sensor from `in` to
@@ -477,6 +505,9 @@ also need statistics repair after its unit changes to degrees. A successful
 collector restart refreshes current metadata and discovery. If the historical
 values already represented degrees, relabel their unit without converting the
 numbers. Historical exports are not rewritten automatically.
+The switch to `measurement_angle` applies circular statistics to future periods;
+existing arithmetic statistics are not recomputed automatically. Sensor topics,
+identifiers, templates, and raw degree readings stay the same.
 
 Existing concentration sensors, including PM2.5 and PM10, may also need statistics
 repair when an upgrade restores a previously suppressed unit, adds a unit to a

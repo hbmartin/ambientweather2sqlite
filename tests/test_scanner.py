@@ -214,6 +214,10 @@ class TestProbeWeatherStation(TestCase):
     ) -> None:
         for action in (
             "livedata.htm",
+            "",
+            "   ",
+            " livedata.htm ",
+            "?refresh=1",
             "./livedata.htm?update=1",
             "/LIVEDATA.HTM",
             "http://192.0.2.10/livedata.htm",
@@ -245,11 +249,45 @@ class TestProbeWeatherStation(TestCase):
                 probe_weather_station("192.0.2.10"), "http://192.0.2.10/livedata.htm"
             )
 
+    def test_name_or_id_and_missing_action_are_supported(self) -> None:
+        for attributes in (
+            'name="livedata"',
+            'id="LiveData"',
+            'name="other" id="livedata"',
+        ):
+            page = f'<form {attributes}><input name="pm25" disabled value="--"></form>'
+            with (
+                self.subTest(attributes=attributes),
+                patch(
+                    "ambientweather2sqlite.scanner.station_get", return_value=page
+                ) as get,
+            ):
+                self.assertEqual(
+                    probe_weather_station("192.0.2.10"),
+                    "http://192.0.2.10/livedata.htm",
+                )
+                get.assert_called_once_with(
+                    "http://192.0.2.10/livedata.htm", timeout=3, priority="normal"
+                )
+
+    def test_numeric_shortcut_remains_available_for_unknown_fields(self) -> None:
+        with patch(
+            "ambientweather2sqlite.scanner.station_get",
+            return_value='<input name="uptime" disabled value="123">',
+        ):
+            self.assertEqual(
+                probe_weather_station("192.0.2.10"), "http://192.0.2.10/livedata.htm"
+            )
+
     def test_real_fixtures_remain_discoverable_with_all_measurements_unavailable(
         self,
     ) -> None:
         fixtures = Path(__file__).parent / "fixtures"
-        for name in ("livedata_observerip.htm", "livedata_ws2000_pm25.htm"):
+        for name in (
+            "livedata_observerip.htm",
+            "livedata_ws2000_pm25.htm",
+            "livedata_observerip_436.htm",
+        ):
             page = re.sub(r'value="[^"]*"', 'value=""', (fixtures / name).read_text())
             with (
                 self.subTest(name=name),

@@ -9,7 +9,7 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from http.client import HTTPException
 from typing import TYPE_CHECKING, override
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 if TYPE_CHECKING:
     from .station_http import RequestPriority
@@ -183,8 +183,9 @@ def scan_port80(
 class _LiveDataFormParser(DisabledInputParser):
     """Collect unavailable measurements only inside a receiver's LiveData form."""
 
-    def __init__(self) -> None:
+    def __init__(self, url: str) -> None:
         super().__init__()
+        self._url = url
         self._inside_livedata = False
 
     @override
@@ -192,14 +193,14 @@ class _LiveDataFormParser(DisabledInputParser):
         if tag == "form":
             attributes = dict(attrs)
             try:
-                action = urlsplit(attributes.get("action") or "").path.rsplit("/", 1)[
-                    -1
-                ]
+                action = urljoin(self._url, (attributes.get("action") or "").strip())
+                filename = urlsplit(action).path.rsplit("/", 1)[-1]
             except (ValueError,):  # noqa: B013
-                action = ""
-            self._inside_livedata = (
-                attributes.get("name") or ""
-            ).casefold() == "livedata" and action.casefold() == "livedata.htm"
+                filename = ""
+            self._inside_livedata = filename.casefold() == "livedata.htm" and any(
+                (attributes.get(field) or "").strip().casefold() == "livedata"
+                for field in ("name", "id")
+            )
         if self._inside_livedata:
             super().handle_starttag(tag, attrs)
 
@@ -209,11 +210,11 @@ class _LiveDataFormParser(DisabledInputParser):
             self._inside_livedata = False
 
 
-def _is_station_page(body: str) -> bool:
+def _is_station_page(body: str, url: str) -> bool:
     """Keep numeric probe compatibility and require form evidence otherwise."""
     if any(value is not None for value in extract_values(body).values()):
         return True
-    parser = _LiveDataFormParser()
+    parser = _LiveDataFormParser(url)
     parser.feed(body)
     return bool(parser.filtered_values)
 
@@ -230,7 +231,7 @@ def probe_weather_station(
     url = f"http://{ip}/livedata.htm"
     try:
         body = station_get(url, timeout=3, priority=priority)
-        if _is_station_page(body):
+        if _is_station_page(body, url):
             return url
     except (TimeoutError, HTTPException, OSError):
         pass
