@@ -8,12 +8,13 @@ import socket
 import subprocess
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from http.client import HTTPException
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, override
+from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
     from .station_http import RequestPriority
 
-from ambientweather2sqlite.awparser import extract_values
+from ambientweather2sqlite.awparser import DisabledInputParser, extract_values
 from ambientweather2sqlite.station_http import station_get
 
 
@@ -179,6 +180,44 @@ def scan_port80(
     return sorted(open_hosts, key=lambda ip: ipaddress.ip_address(ip))  # noqa: PLW0108
 
 
+class _LiveDataFormParser(DisabledInputParser):
+    """Collect unavailable measurements only inside a receiver's LiveData form."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._inside_livedata = False
+
+    @override
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "form":
+            attributes = dict(attrs)
+            try:
+                action = urlsplit(attributes.get("action") or "").path.rsplit("/", 1)[
+                    -1
+                ]
+            except (ValueError,):  # noqa: B013
+                action = ""
+            self._inside_livedata = (
+                attributes.get("name") or ""
+            ).casefold() == "livedata" and action.casefold() == "livedata.htm"
+        if self._inside_livedata:
+            super().handle_starttag(tag, attrs)
+
+    @override
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "form":
+            self._inside_livedata = False
+
+
+def _is_station_page(body: str) -> bool:
+    """Keep numeric probe compatibility and require form evidence otherwise."""
+    if any(value is not None for value in extract_values(body).values()):
+        return True
+    parser = _LiveDataFormParser()
+    parser.feed(body)
+    return bool(parser.filtered_values)
+
+
 def probe_weather_station(
     ip: str, *, priority: RequestPriority = "normal"
 ) -> str | None:
@@ -191,8 +230,7 @@ def probe_weather_station(
     url = f"http://{ip}/livedata.htm"
     try:
         body = station_get(url, timeout=3, priority=priority)
-        values = extract_values(body)
-        if values:
+        if _is_station_page(body):
             return url
     except (TimeoutError, HTTPException, OSError):
         pass

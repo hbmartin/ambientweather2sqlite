@@ -20,15 +20,17 @@ class Units(StrEnum):
 
 
 LABEL_TO_UNIT: dict[str, Units] = {
+    "wind direction": Units.WIND_DIRECTION,
+    "wind dir": Units.WIND_DIRECTION,
+    "winddir": Units.WIND_DIRECTION,
+    "windir": Units.WIND_DIRECTION,
     "gust": Units.WIND,
     "rain": Units.RAINFALL,
     "press": Units.PRESSURE,
     "temp": Units.TEMPERATURE,
     "solar": Units.SOLAR_RADIATION,
-    "pm2.5": Units.PM2_5,
     "humi": Units.HUMIDITY,
-    "winddir": Units.WIND_DIRECTION,
-    "wind": Units.WIND,  # this line must be below winddir
+    "wind": Units.WIND,  # direction aliases must precede both wind and gust
 }
 
 _RAIN_RATE_LABEL = re.compile(r"\b(?:rain|rainfall)[\s_-]*rate\b", re.IGNORECASE)
@@ -43,7 +45,9 @@ _OTHER_CONCENTRATION = re.compile(
     re.IGNORECASE,
 )
 _INDEX_OR_RATIO = re.compile(
-    r"aqi|air[\s_-]+quality[\s_-]+index|pp[mb](?=$|[\W_])", re.IGNORECASE
+    r"(?:^|[\W_])(?:aqi|pm(?:2\.5|25|10)aqi|aqipm(?:2\.5|25|10))(?=$|[\W_])"
+    r"|air[\s_-]+quality[\s_-]+index|pp[mb](?=$|[\W_])",
+    re.IGNORECASE,
 )
 _MASS_UNIT_TO_HA_UNIT: dict[str, str] = {
     alias.casefold(): ha_unit
@@ -104,33 +108,54 @@ PINT_UNIT_TO_AW_UNIT: dict[str, str] = {
 }
 
 
-def _field_category(label: str, column: str = "") -> _FieldCategory:
-    """Resolve measurement semantics before interpreting concentration units."""
-    texts = (label, column)
-    if any(_INDEX_OR_RATIO.search(text) for text in texts):
-        return "index_or_ratio"
-    if any(_PM25_LABEL.search(text) for text in texts):
+def _physical_category(text: str) -> Units | None:
+    """Match a physical measurement before considering its device family."""
+    normalized = text.lower()
+    return next(
+        (
+            unit
+            for keyword, unit in LABEL_TO_UNIT.items()
+            if keyword.lower() in normalized
+        ),
+        None,
+    )
+
+
+def _concentration_category(text: str) -> Units | Literal["concentration"] | None:
+    """Recognize a concentration family without inferring companion readings."""
+    if _PM25_LABEL.search(text):
         return Units.PM2_5
-    if any(_OTHER_CONCENTRATION.search(text) for text in texts):
+    if _OTHER_CONCENTRATION.search(text):
         return "concentration"
-    for text in texts:
-        for substring, unit in LABEL_TO_UNIT.items():
-            if unit != Units.PM2_5 and substring.lower() in text.lower():
-                return unit
     return None
+
+
+def _field_category(label: str, column: str = "") -> _FieldCategory:
+    """Prefer physical labels, then indices and labeled concentrations.
+
+    Column categories supply fallback context; AQIN is a device identifier,
+    whereas a genuine AQI token can disambiguate a concentration-like label.
+    """
+    if (category := _physical_category(label)) is not None:
+        return category
+    if any(_INDEX_OR_RATIO.search(text) for text in (label, column)):
+        return "index_or_ratio"
+    if (category := _concentration_category(label)) is not None:
+        return category
+    return _physical_category(column) or _concentration_category(column)
 
 
 def match_label_unit(label: str, *, column: str = "") -> Units | None:
     """Match supported categories with optional column context and index vetoes.
 
-    LABEL_TO_UNIT is ordered so that "winddir" matches before "wind".
+    Direction aliases precede generic wind/gust keywords in LABEL_TO_UNIT.
     """
     category = _field_category(label, column)
     return category if isinstance(category, Units) else None
 
 
 def is_pm25_measurement(label: str) -> bool:
-    """Recognize PM2.5 variants and location suffixes, excluding indices/ratios."""
+    """Classify PM2.5 labels, excluding companion readings and indices/ratios."""
     return _field_category(label) == Units.PM2_5
 
 

@@ -1,4 +1,6 @@
+import re
 from http.client import HTTPException
+from pathlib import Path
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
@@ -183,6 +185,81 @@ class TestScanPort80(TestCase):
 
 
 class TestProbeWeatherStation(TestCase):
+    def test_rejects_unrelated_empty_or_placeholder_pages(self) -> None:
+        for page in (
+            '<input name="csrf" disabled value="">',
+            '<form name="router"><input name="csrf" disabled value="--"></form>',
+            '<form name="livedata" action="settings.htm"><input name="pm25" disabled value=""></form>',
+            '<form name="router" action="livedata.htm"><input name="pm25" disabled value=""></form>',
+            '<form action="livedata.htm"><input name="pm25" disabled value=""></form>',
+            '<form name="livedata" action="livedata.htm"></form><input name="pm25" disabled value="">',
+            '<form name="livedata" action="livedata.htm"><input name="pm25" disabled></form>',
+            '<form name="livedata" action="livedata.htm"><input name="pm25" value=""></form>',
+            '<form name="livedata" action="livedata.htm"><input name="CurrTime" disabled value=""><input name="IDTran" disabled value="0x42"></form>',
+            '<form name="livedata" action="http://[bad"><input name="pm25" disabled value=""></form>',
+        ):
+            with (
+                self.subTest(page=page),
+                patch(
+                    "ambientweather2sqlite.scanner.station_get", return_value=page
+                ) as get,
+            ):
+                self.assertIsNone(probe_weather_station("192.0.2.10"))
+                get.assert_called_once_with(
+                    "http://192.0.2.10/livedata.htm", timeout=3, priority="normal"
+                )
+
+    def test_accepts_all_unavailable_measurements_only_inside_livedata_form(
+        self,
+    ) -> None:
+        for action in (
+            "livedata.htm",
+            "./livedata.htm?update=1",
+            "/LIVEDATA.HTM",
+            "http://192.0.2.10/livedata.htm",
+        ):
+            for value in ("", "--"):
+                page = f'<form name="LiveData" action="{action}"><input name="pm25" disabled value="{value}"></form>'
+                with (
+                    self.subTest(action=action, value=value),
+                    patch(
+                        "ambientweather2sqlite.scanner.station_get", return_value=page
+                    ) as get,
+                ):
+                    self.assertEqual(
+                        probe_weather_station("192.0.2.10", priority="collector"),
+                        "http://192.0.2.10/livedata.htm",
+                    )
+                    get.assert_called_once_with(
+                        "http://192.0.2.10/livedata.htm",
+                        timeout=3,
+                        priority="collector",
+                    )
+
+    def test_numeric_zero_preserves_probe_compatibility_without_a_form(self) -> None:
+        with patch(
+            "ambientweather2sqlite.scanner.station_get",
+            return_value='<input name="outTemp" disabled value="0">',
+        ):
+            self.assertEqual(
+                probe_weather_station("192.0.2.10"), "http://192.0.2.10/livedata.htm"
+            )
+
+    def test_real_fixtures_remain_discoverable_with_all_measurements_unavailable(
+        self,
+    ) -> None:
+        fixtures = Path(__file__).parent / "fixtures"
+        for name in ("livedata_observerip.htm", "livedata_ws2000_pm25.htm"):
+            page = re.sub(r'value="[^"]*"', 'value=""', (fixtures / name).read_text())
+            with (
+                self.subTest(name=name),
+                patch("ambientweather2sqlite.scanner.station_get", return_value=page),
+            ):
+                self.assertEqual(
+                    probe_weather_station("192.0.2.10"),
+                    "http://192.0.2.10/livedata.htm",
+                )
+
     @patch("ambientweather2sqlite.scanner.extract_values")
     @patch("ambientweather2sqlite.station_http.mureq.get")
     def test_returns_url_when_station_found(self, mock_get, mock_extract):

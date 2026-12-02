@@ -150,6 +150,15 @@ Runs the interactive setup wizard. On start, you are offered an automatic networ
 
 If the scan finds no stations, you can retry or enter the URL manually. If multiple stations are found, you choose which one to use.
 
+Initial discovery and DHCP rediscovery accept a page with at least one parsed
+numeric measurement, including zero. A page whose readings are all unavailable
+can also qualify when its disabled measurement fields appear inside a form named
+`livedata` whose action URL path ends in `livedata.htm` (case-insensitive).
+Unrelated empty or placeholder-only forms do not qualify. The same fetched page
+supplies this evidence; probing makes no additional request. These checks apply
+to scanning, while collection at the current address continues to retain empty
+measurements as unavailable values.
+
 ### `aw2sqlite once`
 
 ```bash
@@ -396,6 +405,10 @@ uses a non-default prefix.
 Rain-rate sensors advertise `precipitation_intensity` with `in/h` or `mm/h`;
 rain totals advertise `precipitation` with `in` or `mm`. Existing discovery
 topics and sensor identifiers are preserved when the collector restarts.
+Wind direction labels (`Wind Direction`, `wind dir`, `winddir`, `windir`, and
+`WindDirection`) use degrees (`°`) without a wind-speed device class. Direction
+aliases take precedence over generic wind and gust keywords; wind-speed readings
+continue to use the selected speed unit.
 
 Successful collector startup refreshes stored metadata from the reachable
 station and republishes discovery when `[mqtt] discovery = true` is configured,
@@ -424,9 +437,19 @@ attribute remain excluded.
 PM2.5 recognition accepts `PM2.5`, `PM25`, `PM 2.5`, `PM-2.5`, and `PM_2.5`,
 with attached `in`, `indoor`, `out`, or `outdoor` suffixes and delimited suffixes
 such as `_24h`. `PM250`, `PM2.50`, and unrelated attached text do not match.
-An AQI or ppm/ppb ratio indication in either the column name or label prevents
-PM2.5 inference, even when the other contains a PM2.5 name. AQI remains generic
-without an inferred unit or device class.
+Specific physical measurement labels take precedence over their device family:
+`PM2.5 Sensor Temperature` uses the selected temperature unit, and
+`TVOC Sensor Humidity` uses percent. This also applies when a column contains
+an AQI token. If the label has no recognized measurement category, the column
+can supply physical context before concentration-family matching.
+
+Otherwise, a genuine AQI or ppm/ppb ratio indication in the column or label
+prevents concentration inference. AQI tokens accept separators, including
+underscores, and attached particle/index forms such as `pm25aqi` and `aqipm25`.
+The `aqin` hardware identifier is not an AQI token: `pm25_in_aqin` remains a
+concentration, and `pm_in_temp_aqin` remains temperature. Actual indices such as
+`aqi_pm25_aqin` stay generic without an inferred unit or device class when their
+labels do not specify a different physical measurement.
 
 Historical mass units are suppressed at runtime and in discovery only for
 clearly incompatible fields: indices, explicit ppm/ppb ratios, and recognized
@@ -448,6 +471,12 @@ repair and pause long-term statistics. Follow the
 If historical readings already represented a rate and only their unit label was
 wrong, choose the option to update the old statistics' unit without converting
 their values.
+
+An existing wind-direction entity previously labeled with a speed unit may
+also need statistics repair after its unit changes to degrees. A successful
+collector restart refreshes current metadata and discovery. If the historical
+values already represented degrees, relabel their unit without converting the
+numbers. Historical exports are not rewritten automatically.
 
 Existing concentration sensors, including PM2.5 and PM10, may also need statistics
 repair when an upgrade restores a previously suppressed unit, adds a unit to a
