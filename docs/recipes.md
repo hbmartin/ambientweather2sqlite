@@ -114,8 +114,10 @@ Rain-rate sensors advertise `precipitation_intensity` with `in/h` or `mm/h`;
 rain accumulations advertise `precipitation` with `in` or `mm`. Rate detection
 uses the known `rainofhourly` field or an explicit **Rain Rate** or **Rainfall
 Rate** label, case-insensitively, including **Rain-Rate**, **Rain_Rate**, and
-**RainRate**. Normal successful startup supplies corrected rate units; the
-discovery builder also defensively normalizes recognized length units to hourly
+**RainRate**. For companion measurements it examines the reading clause:
+**Rain Rate Sensor Event Rain** remains an accumulation, while
+**Wind Monitor Rain Rate** is a rate. Normal successful startup supplies corrected
+rate units; the discovery builder also defensively normalizes recognized length units to hourly
 units when supplied with older rate metadata. Rainfall sensors with missing,
 unrecognized, or incompatible units are
 published as generic sensors without a device class or unit.
@@ -134,7 +136,11 @@ Follow the
 If historical readings were already rates with an incorrect accumulation unit
 label, update the old statistics' unit without converting their values.
 Classification corrections for Wind Chill, companion measurements such as
-Rain Sensor Temperature, and AQI/ppm/ppb fields can also change or remove units.
+Rain Sensor Temperature or Pressure Monitor Relative Humidity, concentration
+companions such as Humidity Sensor PM2.5, and AQI/ppm/ppb fields can also change or
+remove units. Parenthesized measurement names such as Pool Probe (Temperature)
+are recognized when the outside text supplies no measurement; descriptive notes
+such as Wind Sensor Speed (Temperature Compensated) do not replace the reading.
 If Home Assistant reports a unit change, follow the same repair instructions;
 relabel without conversion only when the historical numbers already represent
 the corrected unit. See the README's

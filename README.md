@@ -415,6 +415,10 @@ uses a non-default prefix.
 Rain-rate sensors advertise `precipitation_intensity` with `in/h` or `mm/h`;
 rain totals advertise `precipitation` with `in` or `mm`. Existing discovery
 topics and sensor identifiers are preserved when the collector restarts.
+Rate detection uses the resolved reading clause, so `Rain Rate Sensor Event Rain`
+is an accumulation while `Wind Monitor Rain Rate` is a rate. The known
+`rainofhourly` field keeps its rate override.
+
 Wind and gust direction labels use degrees (`°`) with `device_class:
 wind_direction` and `state_class: measurement_angle`. Home Assistant then uses
 circular means: 350° and 10° average to 0°, rather than 180°.
@@ -465,20 +469,38 @@ index or ratio marker prevents concentration inference when the label only ident
 concentration or gives no recognized measurement category.
 
 Companion phrases such as `<family> sensor/probe/monitor/module <measurement>`
-identify a complete measurement phrase after the device description, allowing
-indoor/outdoor, averaging, height, period, and channel qualifiers and trailing
-parenthetical notes or unit suffixes. `Rain Sensor Temperature`,
+identify bounded measurement words after the device description. Modifiers such
+as relative, barometric, max/min, and soil, as well as unfamiliar modifier words,
+do not hide a clear measurement: `Pressure Monitor Relative Humidity` uses percent,
+`Rain Module Barometric Pressure` uses the selected pressure unit, and
+`Rain Sensor Soil Temperature` uses the selected temperature unit. Bare channel
+numbers, `#2`, `ch 2`, `channel 2`, periods such as `24 hours`, unit text such as
+`%` or `°F`, and trailing punctuation are accepted for recognition; they do not
+override the selected units or convert readings. `Rain Sensor Temperature`,
 `AQI Sensor Temperature`, and `CO2 ppm Sensor Temperature` use the selected
 temperature unit; `AQI Monitor Humidity` uses percent. AQI/ppm/ppb markers in
 the device prefix do not suppress a valid companion, but markers in its
 measurement clause still apply: `AQI Sensor Temperature (ppm)` stays generic.
-A parenthetical description alone cannot identify a new companion:
-`Pressure Sensor (Temperature Compensated)` remains pressure and
-`Humidity Sensor (Wind Shielded)` remains humidity. Wind Chill, including joined
+A parenthetical description cannot replace an outside measurement:
+`Wind Sensor Speed (Temperature Compensated)` remains wind speed,
+`Pressure Sensor (Temperature Compensated)` remains pressure, and
+`Humidity Sensor (Wind Shielded)` remains humidity. Descriptive uses such as
+“temperature compensated” and “wind shielded” are excluded from physical matching
+even without parentheses. When no outside measurement is known, a parenthesized
+measurement can identify it: `Pool Probe (Temperature)` uses temperature and
+`Sensor (Humidity)` uses percent. AQI/ppm/ppb qualifiers inside parentheses still
+apply to the reading.
+
+`Wind Sensor Direction` uses degrees; a bare “Direction” or “Speed” needs wind/gust
+device context or supporting column information. `Humidity Sensor PM2.5` is a
+concentration, while an actual AQI/ratio marker on that reading or its column still
+prevents concentration inference. Wind Chill, including joined
 `WindChillF` and `WindChillC`, is temperature and uses the selected temperature
 unit without converting readings based on its name. Other unresolved mixed labels
-retain their existing keyword priority; there is no blanket temperature-first or
-last-word rule. A recognized concentration label precedes column fallback; an unrecognized label
+retain their existing keyword priority within the selected reading clause; there
+is no blanket temperature-first or last-word rule. An unrecognized companion
+falls back to its device's category with descriptive notes excluded. A recognized
+concentration label precedes column fallback; an unrecognized label
 can use a column's physical category before its concentration family. These
 rules normalize matching text without rewriting retained labels or unit strings.
 
@@ -535,6 +557,9 @@ Other classification corrections can also cause a unit-changed repair issue:
 | --- | --- | --- |
 | Wind Chill | Wind-speed unit, such as `mph` | Selected temperature unit, such as `°F` |
 | Companion temperature, such as Rain Sensor Temperature | Device-family unit, such as `in` | Selected temperature unit |
+| Companion humidity or pressure | Device-family unit | `%` or selected pressure unit |
+| PM2.5 companion, such as Humidity Sensor PM2.5 | Incorrect device-family unit, such as `%` | Selected/default concentration unit |
+| Event Rain on a Rain Rate sensor | Rate unit, such as `in/h` | Accumulation unit, such as `in` |
 | AQI or incompatible ppm/ppb fields | An incorrectly inferred physical or mass unit | Removed; supplied native ratio units remain |
 
 Use the statistics repair instructions above if Home Assistant reports an issue.
