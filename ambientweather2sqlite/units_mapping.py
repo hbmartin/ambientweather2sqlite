@@ -29,13 +29,32 @@ LABEL_TO_UNIT: dict[str, Units] = {
     "wind": Units.WIND,
 }
 
-_RAIN_RATE_LABEL = re.compile(r"\b(?:rain|rainfall)[\s_-]*rate\b", re.IGNORECASE)
+_RAIN_RATE_LABEL = re.compile(
+    r"(?:^|[\W_])(?:rain|rainfall)[\s_-]*rate(?=$|[\W_])", re.IGNORECASE
+)
 _RAIN_UNIT_TO_RATE_UNIT: dict[str, str] = {"in": "in/hr", "mm": "mm/hr"}
 _TEXT_SEPARATORS = re.compile(r"[\s_-]+")
 _COMPANION_MEASUREMENT = re.compile(r"\b(?:sensor|probe|monitor|module)\s+(.+)$")
-_WIND_CHILL = re.compile(r"(?:^|[\W_])wind[\W_]*chill(?=$|[\W_])")
+_PARENTHETICAL = re.compile(r"\([^()]*\)")
+_WIND_CHILL_PHRASE = r"wind[\W_]*chill(?:[\W_]*[fc])?"
+_WIND_CHILL = re.compile(rf"(?:^|[\W_]){_WIND_CHILL_PHRASE}(?=$|[\W_])")
+_DIRECTION_QUALIFIER = (
+    r"(?:average|avg|mean|\d+(?:\.\d+)?[\W_]*(?:sec|min|hr|s|h|m|ft)|"
+    r"(?:channel|ch)[\W_]*\d+)"
+)
+_DIRECTION_PHRASE = r"(?:(?:wind(?:[\W_]*gust)?|gust)[\W_]*dir(?:ection)?|windir)"
 _WIND_DIRECTION = re.compile(
-    r"(?:^|[\W_])(?:(?:wind(?:[\W_]*gust)?|gust)[\W_]*dir(?:ection)?|windir)(?=$|[\W_])"
+    rf"(?:^|[\W_])(?:{_DIRECTION_QUALIFIER}[\W_]*)*{_DIRECTION_PHRASE}"
+    rf"(?:[\W_]*{_DIRECTION_QUALIFIER})*(?=$|[\W_])"
+)
+_MEASUREMENT_QUALIFIER = rf"(?:indoor|outdoor|{_DIRECTION_QUALIFIER})"
+_COMPANION_PHYSICAL = re.compile(
+    rf"(?:{_MEASUREMENT_QUALIFIER}[\W_]*)*"
+    rf"(?:{_WIND_CHILL_PHRASE}|{_DIRECTION_PHRASE}|"
+    r"temperature|temp|humidity|humi|pressure|press|"
+    r"wind(?:[\W_]*(?:speed|gust))?|gust(?:[\W_]*speed)?|"
+    r"rain(?:fall)?(?:[\W_]*rate)?|solar(?:[\W_]*(?:radiation|light))?)"
+    rf"(?:[\W_]*{_MEASUREMENT_QUALIFIER})*"
 )
 _PARTICLE_SUFFIX = r"(?:in(?:door)?|out(?:door)?)?(?=$|[\W_])"
 _PM25_LABEL = re.compile(
@@ -46,9 +65,12 @@ _OTHER_CONCENTRATION = re.compile(
     r"(?:hcho|tvoc|formaldehyde|volatile[\s_-]+organic[\s_-]+compounds?)(?=$|[\W_]))",
     re.IGNORECASE,
 )
-_AQI_PATTERN = r"aqi(?:\d+(?:h)?)?"
+_AQI_SUFFIX = r"(?:\d+(?:hr|h)?)?"
+_AQI_PATTERN = rf"aqi{_AQI_SUFFIX}"
+_PARTICLE_PATTERN = r"pm(?:2\.5|25|10)"
 _AQI_LABEL = re.compile(
-    rf"(?:^|[\W_])(?:{_AQI_PATTERN}|pm(?:2\.5|25|10){_AQI_PATTERN}|aqipm(?:2\.5|25|10))(?=$|[\W_])"
+    rf"(?:^|[\W_])(?:{_AQI_PATTERN}(?:{_PARTICLE_PATTERN}{_AQI_SUFFIX})?|"
+    rf"{_PARTICLE_PATTERN}{_AQI_PATTERN})(?=$|[\W_])"
     r"|air[\s_-]+quality[\s_-]+index",
     re.IGNORECASE,
 )
@@ -127,25 +149,27 @@ _KNOWN_PHYSICAL_UNITS = frozenset(
 )
 
 
-def _basic_physical_category(text: str) -> Units | None:
-    """Apply explicit aliases before the legacy mixed-label fallback."""
-    if _WIND_CHILL.search(text):
+def _basic_physical_category(normalized_text: str) -> Units | None:
+    """Match normalized text, with explicit aliases before legacy keywords."""
+    if _WIND_CHILL.search(normalized_text):
         return Units.TEMPERATURE
-    if _WIND_DIRECTION.search(text):
+    if _WIND_DIRECTION.search(normalized_text):
         return Units.WIND_DIRECTION
     return next(
-        (unit for keyword, unit in LABEL_TO_UNIT.items() if keyword.casefold() in text),
+        (
+            unit
+            for keyword, unit in LABEL_TO_UNIT.items()
+            if keyword.casefold() in normalized_text
+        ),
         None,
     )
 
 
-def _physical_category(text: str) -> Units | None:
-    """Resolve a named companion measurement before its device family."""
-    if (companion := _COMPANION_MEASUREMENT.search(text)) is not None and (
-        category := _basic_physical_category(companion[1])
-    ) is not None:
-        return category
-    return _basic_physical_category(text)
+def _without_parentheticals(normalized_text: str) -> str:
+    """Remove descriptive notes and rendered units, including nested notes."""
+    while (without := _PARENTHETICAL.sub(" ", normalized_text)) != normalized_text:
+        normalized_text = without
+    return normalized_text.strip()
 
 
 def _index_category(text: str) -> _IndexCategory | None:
@@ -155,6 +179,27 @@ def _index_category(text: str) -> _IndexCategory | None:
     if _RATIO_LABEL.search(text):
         return "ratio"
     return None
+
+
+def _measurement_category(normalized_text: str) -> Units | _IndexCategory | None:
+    """Resolve a reading from text already normalized by _field_category.
+
+    A complete companion clause scopes index markers to the reading, excluding
+    its device description. Notes alone cannot supply a physical measurement,
+    but an index or ratio inside a note still describes the reading.
+    """
+    physical_text = normalized_text
+    if (companion := _COMPANION_MEASUREMENT.search(normalized_text)) is not None:
+        clause = companion[1]
+        outside_notes = _without_parentheticals(clause)
+        physical_clause = _RATIO_LABEL.sub(
+            " ", _AQI_LABEL.sub(" ", outside_notes)
+        ).strip()
+        if _COMPANION_PHYSICAL.fullmatch(physical_clause):
+            return _index_category(clause) or _basic_physical_category(physical_clause)
+        if not outside_notes:
+            physical_text = normalized_text[: companion.start()]
+    return _index_category(normalized_text) or _basic_physical_category(physical_text)
 
 
 def _concentration_category(text: str) -> Units | Literal["concentration"] | None:
@@ -167,23 +212,22 @@ def _concentration_category(text: str) -> Units | Literal["concentration"] | Non
 
 
 def _field_category(label: str, column: str = "") -> _FieldCategory:
-    """Prefer label-local indices, then physical labels and column context.
+    """Normalize once and prefer the label's reading over column context.
 
-    Column categories supply fallback context; AQIN is a device identifier,
-    whereas a genuine AQI token can disambiguate a concentration-like label.
+    Device-prefix indices do not veto a named companion reading. Otherwise
+    label-local indices win; a column's index can disambiguate concentrations.
     """
     label, column = (
         _TEXT_SEPARATORS.sub(" ", text.casefold()) for text in (label, column)
     )
-    if (index := _index_category(label)) is not None:
-        return index
-    if (category := _physical_category(label)) is not None:
+    if (category := _measurement_category(label)) is not None:
         return category
-    if (index := _index_category(column)) is not None:
-        return index
+    column_category = _measurement_category(column)
+    if column_category in ("aqi", "ratio"):
+        return column_category
     if (category := _concentration_category(label)) is not None:
         return category
-    return _physical_category(column) or _concentration_category(column)
+    return column_category or _concentration_category(column)
 
 
 def match_label_unit(label: str, *, column: str = "") -> Units | None:
