@@ -117,8 +117,12 @@ Rate** label, case-insensitively, including **Rain-Rate**, **Rain_Rate**, and
 **RainRate**. For companion measurements it examines the reading clause:
 **Rain Rate Sensor Event Rain** remains an accumulation, while
 **Wind Monitor Rain Rate** is a rate. Normal successful startup supplies corrected
-rate units; the discovery builder also defensively normalizes recognized length units to hourly
-units when supplied with older rate metadata. Rainfall sensors with missing,
+rate units. A parenthesized **Rain Rate** can refine generic rainfall, so
+**Rain Sensor (Rain Rate)** is a rate; explicit outside accumulation text such as
+**Event Rain (Rain Rate)** remains a total. A recognized outside rate takes
+precedence over time-period words. The discovery builder also defensively
+normalizes recognized length units to hourly units when supplied with older rate
+metadata. Rainfall sensors with missing,
 unrecognized, or incompatible units are
 published as generic sensors without a device class or unit.
 
@@ -141,6 +145,15 @@ companions such as Humidity Sensor PM2.5, and AQI/ppm/ppb fields can also change
 remove units. Parenthesized measurement names such as Pool Probe (Temperature)
 are recognized when the outside text supplies no measurement; descriptive notes
 such as Wind Sensor Speed (Temperature Compensated) do not replace the reading.
+Parenthesized measurements can precede the device word, as in
+**Pool (Temperature) Probe**. Numbered/unit-suffixed and joined physical names
+such as **Temperature1**, **TempF**, **WindGust**, and **SolarRadiation** are
+recognized before concentration-family fallback. Descriptive predicates such as
+**shielded**, **protected**, **compensated**, and **corrected** are ignored only
+when another measurement remains; **Outdoor Temperature Compensated** retains
+its temperature unit. An AQI device prefix does not veto a recognized companion:
+**AQI Sensor PM2.5** remains a concentration, with reading-level and column
+AQI/ratio markers still taking precedence.
 If Home Assistant reports a unit change, follow the same repair instructions;
 relabel without conversion only when the historical numbers already represent
 the corrected unit. See the README's

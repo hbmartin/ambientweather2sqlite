@@ -85,6 +85,24 @@ _READINGS = (
     ("AQI Monitor Relative Humidity", "percent", "%", "humidity"),
     ("CO2 ppm Sensor Soil Temperature", "fahrenheit", "°F", "temperature"),
     ("Humidity Sensor Wind Shielded", "percent", "%", "humidity"),
+    ("Humidity Sensor Temperature1", "fahrenheit", "°F", "temperature"),
+    ("Rain Sensor WindGust", "mph", "mph", "wind_speed"),
+    ("Sensor Temp1", "fahrenheit", "°F", "temperature"),
+    ("Pool Probe TempF", "fahrenheit", "°F", "temperature"),
+    ("Rain Sensor RainfallRate", "inch / hour", "in/h", "precipitation_intensity"),
+    ("Rain Sensor SolarRadiation", "watt / meter ** 2", "W/m²", "irradiance"),
+    ("Temperature Sensor Solar Shielded", "fahrenheit", "°F", "temperature"),
+    ("Temperature Probe Wind Protected", "fahrenheit", "°F", "temperature"),
+    ("Temperature Sensor Humidity Compensated", "fahrenheit", "°F", "temperature"),
+    ("Pool (Temperature) Probe", "fahrenheit", "°F", "temperature"),
+    ("Ch2 (Humidity) Sensor", "percent", "%", "humidity"),
+    ("Outdoor Temperature Compensated", "fahrenheit", "°F", "temperature"),
+    ("Rain Sensor (Rain Rate)", "inch / hour", "in/h", "precipitation_intensity"),
+    ("Rain (Rain Rate) Sensor", "inch / hour", "in/h", "precipitation_intensity"),
+    ("Rain Sensor Rain (Rain Rate)", "inch / hour", "in/h", "precipitation_intensity"),
+    ("Rain Sensor Event Rain (Rain Rate)", "inch", "in", "precipitation"),
+    ("Hourly Rain (Rain Rate)", "inch", "in", "precipitation"),
+    ("TVOC Humidity1", "percent", "%", "humidity"),
     (
         "Pressure Sensor Temperature (Outside (Compensated))",
         "fahrenheit",
@@ -133,27 +151,38 @@ class TestDecoratedMeasurements(TestCase):
         self.assertEqual(payload["device_class"], device_class)
 
     @given(
+        original=st.sampled_from(_DIRECTIONS),
+        context=st.sampled_from(("label", "column")),
         separator=st.sampled_from(("", " ", "_", "-", "\u00a0")),
         uppercase=st.integers(min_value=0),
     )
     def test_direction_decorations_work_in_labels_and_column_fallback(
-        self, separator: str, uppercase: int
+        self, original: str, context: str, separator: str, uppercase: int
     ) -> None:
-        for original in _DIRECTIONS:
-            label = original.replace("WindDir", f"Wind{separator}Dir")
-            label = "".join(
-                char.upper() if uppercase & (1 << index) else char.lower()
-                for index, char in enumerate(label)
-            )
+        label = original.replace("WindDir", f"Wind{separator}Dir")
+        label = "".join(
+            char.upper() if uppercase & (1 << index) else char.lower()
+            for index, char in enumerate(label)
+        )
+        column, display = (
+            (label, "Unknown") if context == "column" else ("bearing", label)
+        )
+        self.assert_reading(
+            column, display, "angular_degree", "°", "wind_direction", angular=True
+        )
+
+    def test_every_direction_label_and_column_has_deterministic_coverage(self) -> None:
+        for label in _DIRECTIONS:
             for column, display in (("bearing", label), (label, "Unknown")):
-                self.assert_reading(
-                    column,
-                    display,
-                    "angular_degree",
-                    "°",
-                    "wind_direction",
-                    angular=True,
-                )
+                with self.subTest(column=column, label=display):
+                    self.assert_reading(
+                        column,
+                        display,
+                        "angular_degree",
+                        "°",
+                        "wind_direction",
+                        angular=True,
+                    )
 
     def test_direction_decorations_are_not_arbitrary_substring_matches(self) -> None:
         for label in (
@@ -169,24 +198,88 @@ class TestDecoratedMeasurements(TestCase):
                 self.assert_reading("speed", label, "mph", "mph", "wind_speed")
 
     @given(
+        reading=st.sampled_from(_READINGS),
         separator=st.sampled_from((" ", "_", "-", "\u00a0")),
         case=st.sampled_from(("upper", "lower")),
     )
     def test_companion_measurements_and_parenthetical_descriptions(
-        self, separator: str, case: str
+        self, reading: tuple[str, str, str, str], separator: str, case: str
     ) -> None:
-        for original, unit, ha_unit, device_class in _READINGS:
-            label = original.replace(" ", separator)
-            self.assert_reading(
-                "reading",
-                label.upper() if case == "upper" else label,
-                unit,
-                ha_unit,
-                device_class,
-            )
-            self.assertEqual(
-                filter_pm25_units({"reading": label}, {"reading": "ug/m3"}), {}
-            )
+        original, unit, ha_unit, device_class = reading
+        label = original.replace(" ", separator)
+        self.assert_reading(
+            "reading",
+            label.upper() if case == "upper" else label,
+            unit,
+            ha_unit,
+            device_class,
+        )
+        self.assertEqual(
+            filter_pm25_units({"reading": label}, {"reading": "ug/m3"}), {}
+        )
+
+    def test_every_companion_has_deterministic_coverage(self) -> None:
+        for label, unit, ha_unit, device_class in _READINGS:
+            with self.subTest(label=label):
+                self.assert_reading("reading", label, unit, ha_unit, device_class)
+
+    def test_descriptive_predicates_are_conditional_on_other_measurements(self) -> None:
+        for predicate in (
+            "shield",
+            "shielded",
+            "protected",
+            "compensated",
+            "corrected",
+        ):
+            for measurement in (
+                "Solar",
+                "Wind",
+                "Humidity",
+                "Pressure",
+                "Rain",
+                "PM2.5",
+                "TVOC",
+            ):
+                for separator in (" ", "-", "_", ""):
+                    label = f"Temperature Sensor {measurement}{separator}{predicate}"
+                    with self.subTest(label=label):
+                        self.assert_reading(
+                            "reading", label, "fahrenheit", "°F", "temperature"
+                        )
+            label = f"Outdoor Temperature {predicate}"
+            with self.subTest(label=label):
+                self.assert_reading("reading", label, "fahrenheit", "°F", "temperature")
+
+    def test_decorated_physical_fallback_precedes_concentration(self) -> None:
+        self.assert_reading("pm25_temp1", "Unknown", "fahrenheit", "°F", "temperature")
+        self.assertEqual(
+            filter_pm25_units({"pm25_temp1": "Unknown"}, {"pm25_temp1": "ug/m3"}), {}
+        )
+
+    def test_sole_concentration_keeps_its_noun_when_predicate_is_joined(self) -> None:
+        for predicate in (
+            "shield",
+            "shielded",
+            "protected",
+            "compensated",
+            "corrected",
+        ):
+            with self.subTest(predicate=predicate):
+                self.assert_reading(
+                    "particulate",
+                    f"Outdoor PM2.5{predicate}",
+                    "microgram / meter ** 3",
+                    "μg/m³",
+                    "pm25",
+                )
+                labels = {"concentration": f"Outdoor TVOC{predicate}"}
+                units = {"concentration": "mg/m3"}
+                self.assertEqual(filter_pm25_units(labels, units), units)
+                payload = json.loads(
+                    build_discovery_messages(labels, units, _MQTT)[0][1]
+                )
+                self.assertEqual(payload["unit_of_measurement"], "mg/m³")
+                self.assertNotIn("device_class", payload)
 
     def test_reading_level_indices_still_override_companion_physical_words(
         self,
@@ -234,6 +327,9 @@ class TestDecoratedMeasurements(TestCase):
         )
 
     def test_concentration_companions_retain_index_veto_and_native_units(self) -> None:
+        self.assert_reading(
+            "particulate", "AQI Sensor PM2.5", "microgram / meter ** 3", "μg/m³", "pm25"
+        )
         self.assert_reading(
             "particulate",
             "Humidity Sensor PM2.5",
@@ -310,6 +406,16 @@ class TestDecoratedMeasurements(TestCase):
             with self.subTest(label=label):
                 self.assertEqual(is_rain_rate("reading", label), rate)
         self.assertTrue(is_rain_rate("rainofhourly", "Event Rain"))
+        self.assert_reading(
+            "rainrate", "Hourly", "inch / hour", "in/h", "precipitation_intensity"
+        )
+        self.assert_reading(
+            "reading",
+            "Hourly Rain Rate",
+            "inch / hour",
+            "in/h",
+            "precipitation_intensity",
+        )
         self.assert_reading(
             "rainofhourly",
             "Event Rain",
@@ -397,6 +503,12 @@ class TestDecoratedMeasurements(TestCase):
             "particulate": "Humidity Sensor PM2.5",
             "event": "Rain Rate Sensor Event Rain",
             "pool": "Pool Probe (Temperature)",
+            "numbered": "Humidity Sensor Temperature1",
+            "shielded": "Temperature Sensor Solar Shielded",
+            "prefixed": "Pool (Temperature) Probe",
+            "only": "Outdoor Temperature Compensated",
+            "rate": "Rain Sensor (Rain Rate)",
+            "pm25_temp1": "Unknown",
         }
         saved = dict.fromkeys(labels, "angular_degree") | {
             "temperature": "ug/m3",
@@ -408,6 +520,12 @@ class TestDecoratedMeasurements(TestCase):
             "particulate": "percent",
             "event": "inch / hour",
             "pool": "mph",
+            "numbered": "percent",
+            "shielded": "watt / meter ** 2",
+            "prefixed": "mph",
+            "only": "mph",
+            "rate": "inch",
+            "pm25_temp1": "ug/m3",
         }
         expected = dict.fromkeys(
             (name for name in labels if name.startswith("bearing")), "angular_degree"
@@ -419,6 +537,12 @@ class TestDecoratedMeasurements(TestCase):
             "particulate": "microgram / meter ** 3",
             "event": "inch",
             "pool": "fahrenheit",
+            "numbered": "fahrenheit",
+            "shielded": "fahrenheit",
+            "prefixed": "fahrenheit",
+            "only": "fahrenheit",
+            "rate": "inch / hour",
+            "pm25_temp1": "fahrenheit",
         }
         live = (
             "<table>"
