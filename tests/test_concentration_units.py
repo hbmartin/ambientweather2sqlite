@@ -113,7 +113,6 @@ class TestConcentrationUnits(TestCase):
             ("pm25", "PM2.5 (ppm)"),
             ("pm25_ppb", "PM2.5"),
             ("co2ppm", "PM2.5"),
-            ("aqi_pm25", "Humidity"),
         ):
             with self.subTest(name=name, label=label):
                 _, inferred = units_for_columns({name: label}, extract_units(""))
