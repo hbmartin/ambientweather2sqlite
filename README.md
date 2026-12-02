@@ -424,12 +424,18 @@ does not imply wind direction without supporting column context. Missing or
 incompatible units remain generic. Wind-speed readings retain their selected
 speed unit and normal measurement statistics.
 
+Joined direction names can carry `avg`, `average`, or `mean` qualifiers, numeric
+periods/heights (`s`, `sec`, `min`, `h`, `hr`, `m`, `ft`), and numbered `ch` or
+`channel` qualifiers. For example, `WindDir10m`, `10MinAvgWindDir`,
+`winddiravg2m`, and `avgwinddir` remain direction readings. Unrelated embedded
+words such as `winddirectory` do not become direction aliases.
+
 Successful collector startup refreshes stored metadata from the reachable
 station and republishes discovery when `[mqtt] discovery = true` is configured,
-so restarting after an upgrade is sufficient. Running `aw2sqlite metadata` first
-is optional; it refreshes labels and units without restarting and does not publish
-discovery. Normal startup supplies corrected rain-rate units; the discovery
-builder also defensively normalizes recognized
+so restarting after an upgrade refreshes current discovery. Running
+`aw2sqlite metadata` first is optional; it refreshes labels and units without
+restarting and does not publish discovery. Normal startup supplies corrected
+rain-rate units; the discovery builder also defensively normalizes recognized
 length units to hourly units when supplied with older rate metadata.
 Rainfall sensors with missing, unrecognized, or incompatible units are published
 as generic sensors without a device class or unit; their readings still use the
@@ -451,25 +457,35 @@ attribute remain excluded.
 PM2.5 recognition accepts `PM2.5`, `PM25`, `PM 2.5`, `PM-2.5`, and `PM_2.5`,
 with attached `in`, `indoor`, `out`, or `outdoor` suffixes and delimited suffixes
 such as `_24h`. `PM250`, `PM2.50`, and unrelated attached text do not match.
-An AQI or ppm/ppb ratio indication in the label takes precedence over its physical
-keywords: `Temperature AQI` and `Humidity (ppm)` receive no inferred physical
-unit or device class. Otherwise a specific physical label can override a column's
-AQI marker; `aqi_pm25` labeled “Humidity” still uses percent. A column's index or
-ratio marker prevents concentration inference when the label only identifies a
+An AQI or ppm/ppb ratio indication on the reading takes precedence over its
+physical keywords: `Temperature AQI` and `Humidity (ppm)` receive no inferred
+physical unit or device class. Otherwise a specific physical label can override
+a column's AQI marker; `aqi_pm25` labeled “Humidity” still uses percent. A column's
+index or ratio marker prevents concentration inference when the label only identifies a
 concentration or gives no recognized measurement category.
 
 Companion phrases such as `<family> sensor/probe/monitor/module <measurement>`
-identify the measurement after the device description. `Rain Sensor Temperature`
-uses the selected temperature unit, and `Pressure Monitor Humidity` uses percent.
-Wind Chill is temperature. Other unresolved mixed labels retain their existing
-keyword priority; there is no blanket temperature-first or last-word rule. A
-recognized concentration label precedes column fallback; an unrecognized label
+identify a complete measurement phrase after the device description, allowing
+indoor/outdoor, averaging, height, period, and channel qualifiers and trailing
+parenthetical notes or unit suffixes. `Rain Sensor Temperature`,
+`AQI Sensor Temperature`, and `CO2 ppm Sensor Temperature` use the selected
+temperature unit; `AQI Monitor Humidity` uses percent. AQI/ppm/ppb markers in
+the device prefix do not suppress a valid companion, but markers in its
+measurement clause still apply: `AQI Sensor Temperature (ppm)` stays generic.
+A parenthetical description alone cannot identify a new companion:
+`Pressure Sensor (Temperature Compensated)` remains pressure and
+`Humidity Sensor (Wind Shielded)` remains humidity. Wind Chill, including joined
+`WindChillF` and `WindChillC`, is temperature and uses the selected temperature
+unit without converting readings based on its name. Other unresolved mixed labels
+retain their existing keyword priority; there is no blanket temperature-first or
+last-word rule. A recognized concentration label precedes column fallback; an unrecognized label
 can use a column's physical category before its concentration family. These
 rules normalize matching text without rewriting retained labels or unit strings.
 
 AQI tokens accept separators, including underscores, attached particle/index
 forms such as `pm25aqi` and `aqipm25`, and integer channel or hour suffixes such
-as `aqi2`, `aqi24h`, and `pm25aqi24h`, case-insensitively.
+as `aqi2`, `aqi24h`, `pm25aqi24hr`, `aqi2pm25`, and `aqipm2524h`,
+case-insensitively. Hour suffixes accept `h` and `hr`.
 The `aqin` hardware identifier is not an AQI token: `pm25_in_aqin` remains a
 concentration, and `pm_in_temp_aqin` remains temperature. Actual indices such as
 `aqi_pm25_aqin` stay generic without an inferred unit or device class when their
@@ -506,8 +522,26 @@ collector restart refreshes current metadata and discovery. If the historical
 values already represented degrees, relabel their unit without converting the
 numbers. Historical exports are not rewritten automatically.
 The switch to `measurement_angle` applies circular statistics to future periods;
-existing arithmetic statistics are not recomputed automatically. Sensor topics,
-identifiers, templates, and raw degree readings stay the same.
+existing arithmetic statistics are not recomputed automatically. If Home Assistant
+reports a changed mean type, back up any history you need, then go to
+**Settings > Tools > Statistics** and follow **Fix issue** to delete the old
+statistics so circular statistics can start over. Restarting or relabeling the
+unit alone cannot repair that mean-type conflict. Sensor topics, identifiers,
+templates, and raw degree readings stay the same.
+
+Other classification corrections can also cause a unit-changed repair issue:
+
+| Reading | Previously inferred unit | Corrected unit |
+| --- | --- | --- |
+| Wind Chill | Wind-speed unit, such as `mph` | Selected temperature unit, such as `°F` |
+| Companion temperature, such as Rain Sensor Temperature | Device-family unit, such as `in` | Selected temperature unit |
+| AQI or incompatible ppm/ppb fields | An incorrectly inferred physical or mass unit | Removed; supplied native ratio units remain |
+
+Use the statistics repair instructions above if Home Assistant reports an issue.
+Relabel historical statistics without converting numbers only when those numbers
+already represent the corrected unit. Unit removal may require starting new
+statistics; follow Home Assistant's repair dialog after backing up needed history.
+The collector does not convert observations or repair historical exports.
 
 Existing concentration sensors, including PM2.5 and PM10, may also need statistics
 repair when an upgrade restores a previously suppressed unit, adds a unit to a

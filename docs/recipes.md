@@ -99,6 +99,11 @@ retained configs survive a Home Assistant restart.
 MQTT discovery requires Home Assistant 2025.4 or newer. Wind and gust direction
 publish `wind_direction` with `measurement_angle` and degree units for circular
 statistics; existing arithmetic statistics are not recomputed.
+If Home Assistant reports a changed mean type, back up any history you need,
+then open **Settings > Tools > Statistics** and use **Fix issue** to delete the
+old statistics so circular statistics can start over. A collector restart or unit
+relabel alone cannot resolve this conflict. Follow Home Assistant's
+[statistics repair instructions](https://www.home-assistant.io/docs/tools/dev-tools/#fixing-a-statistics-issue).
 
 Sensor values are read from the regular observation topic via a value template,
 so enabling discovery does not add any extra publishing traffic.
@@ -128,6 +133,13 @@ Follow the
 [statistics repair instructions](https://www.home-assistant.io/docs/tools/dev-tools/#fixing-a-statistics-issue).
 If historical readings were already rates with an incorrect accumulation unit
 label, update the old statistics' unit without converting their values.
+Classification corrections for Wind Chill, companion measurements such as
+Rain Sensor Temperature, and AQI/ppm/ppb fields can also change or remove units.
+If Home Assistant reports a unit change, follow the same repair instructions;
+relabel without conversion only when the historical numbers already represent
+the corrected unit. See the README's
+[upgrade guidance](https://github.com/hbmartin/ambientweather2sqlite#home-assistant) for examples. Observations and
+historical exports are not converted automatically.
 
 Solar discovery follows the station's selected unit.
 Supported station options are recognized case-insensitively; `W/m2`, `LUX`, and
