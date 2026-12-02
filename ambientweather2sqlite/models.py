@@ -18,7 +18,10 @@ type QueryParams = dict[str, list[str]]
 
 @dataclass(frozen=True, slots=True)
 class ReceiverIdentityState:
-    """Identity and conflict history sampled under the receiver's lock."""
+    """Identity history sampled under StationRediscovery._identity_lock.
+
+    This tracker-state lock is separate from the per-host HTTP request gate.
+    """
 
     expected_mac: str | None
     conflict_active: bool

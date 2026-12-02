@@ -33,7 +33,7 @@ class DisabledInputParser(HTMLParser):
             return
         name = attr_dict.get("name")
         value = attr_dict.get("value")
-        if name and value:
+        if name and value is not None:
             self._record_disabled_input(name, value)
 
     def _record_disabled_input(self, name: str, value: str) -> None:
@@ -42,14 +42,14 @@ class DisabledInputParser(HTMLParser):
         # is kept out of the numeric sensors but captured once for stale-page
         # detection; battery-status and sensor-ID fields are discarded outright.
         if "Time" in name:
-            if self.station_time is None:
+            if value and self.station_time is None:
                 self.station_time = value
             return
         if not is_measurement_name(name):
             return
         try:
             self.filtered_values[name] = float(value)
-        except ValueError:
+        except (ValueError,):  # noqa: B013
             self.filtered_values[name] = None
 
 

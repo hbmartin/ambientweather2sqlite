@@ -42,6 +42,18 @@ class TestAwparser(TestCase):
 
         self.assertIsNone(extract_station_time(html))
 
+    def test_empty_measurements_do_not_capture_an_empty_clock(self) -> None:
+        html = (
+            '<input name="CurrTime" value="" disabled>'
+            '<input name="sensorTime" value="14:47 9/21/2021" disabled>'
+            '<input name="tempf" value="" disabled>'
+            '<input name="missing" disabled><input name="enabled" value="">'
+            '<input name="soilBatt1" value="" disabled>'
+            '<input name="stationID" value="" disabled>'
+        )
+        self.assertEqual(extract_values(html), {"tempf": None})
+        self.assertEqual(extract_station_time(html), "14:47 9/21/2021")
+
     def test_extract_station_time_keeps_first_time_field(self):
         html = """
         <input name="CurrTime" value="14:47 9/21/2021" disabled>
