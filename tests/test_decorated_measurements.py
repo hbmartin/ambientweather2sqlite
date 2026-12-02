@@ -22,6 +22,7 @@ from ambientweather2sqlite.models import MqttConfig
 from ambientweather2sqlite.units_mapping import (
     Units,
     filter_pm25_units,
+    is_rain_rate,
     match_label_unit,
     units_for_columns,
 )
@@ -45,6 +46,8 @@ _DIRECTIONS = (
     "MeanGustDir",
     "WindDirectionChannel2",
     "ch3Windir10ft",
+    "Wind Sensor Direction",
+    "Gust Monitor Direction",
 )
 _READINGS = (
     ("AQI Sensor Temperature", "fahrenheit", "°F", "temperature"),
@@ -61,6 +64,27 @@ _READINGS = (
     ("Pressure Probe Wind Speed", "mph", "mph", "wind_speed"),
     ("Wind Monitor Rain Rate", "inch / hour", "in/h", "precipitation_intensity"),
     ("Rain Sensor Solar Radiation", "watt / meter ** 2", "W/m²", "irradiance"),
+    ("Pressure Monitor Relative Humidity", "percent", "%", "humidity"),
+    ("Rain Module Barometric Pressure", "1e2 * pascal", "hPa", "pressure"),
+    ("Rain Module Relative Pressure", "1e2 * pascal", "hPa", "pressure"),
+    ("Rain Sensor Max Wind Speed", "mph", "mph", "wind_speed"),
+    ("Rain Sensor Soil Temperature", "fahrenheit", "°F", "temperature"),
+    ("Temp Sensor 2 Humidity", "percent", "%", "humidity"),
+    ("Temp Sensor #2 Humidity", "percent", "%", "humidity"),
+    ("Temp Sensor 24 hours Humidity", "percent", "%", "humidity"),
+    ("Pressure Sensor Humidity %", "percent", "%", "humidity"),
+    ("Pressure Sensor Temperature °F", "fahrenheit", "°F", "temperature"),
+    ("Pressure Sensor Humidity.", "percent", "%", "humidity"),
+    ("Pressure Sensor Humidity:", "percent", "%", "humidity"),
+    ("Outdoor Sensor (Temperature)", "fahrenheit", "°F", "temperature"),
+    ("Pool Probe (Temperature)", "fahrenheit", "°F", "temperature"),
+    ("Sensor (Humidity)", "percent", "%", "humidity"),
+    ("Wind Sensor Speed (Temperature Compensated)", "mph", "mph", "wind_speed"),
+    ("Pressure Sensor Commentary Temperature", "fahrenheit", "°F", "temperature"),
+    ("Rain Rate Sensor Event Rain", "inch", "in", "precipitation"),
+    ("AQI Monitor Relative Humidity", "percent", "%", "humidity"),
+    ("CO2 ppm Sensor Soil Temperature", "fahrenheit", "°F", "temperature"),
+    ("Humidity Sensor Wind Shielded", "percent", "%", "humidity"),
     (
         "Pressure Sensor Temperature (Outside (Compensated))",
         "fahrenheit",
@@ -193,10 +217,9 @@ class TestDecoratedMeasurements(TestCase):
             {"ratio": " ppm "},
         )
 
-    def test_only_complete_companion_phrases_override_legacy_priority(self) -> None:
+    def test_descriptive_phrases_keep_primary_category(self) -> None:
         for label in (
             "Pressure Sensor Temperature Compensated",
-            "Pressure Sensor Commentary Temperature",
             "Temperature-compensated Pressure",
         ):
             with self.subTest(label=label):
@@ -208,6 +231,91 @@ class TestDecoratedMeasurements(TestCase):
         self.assertEqual(
             match_label_unit("Unknown", column="aqi_sensor_temperature"),
             Units.TEMPERATURE,
+        )
+
+    def test_concentration_companions_retain_index_veto_and_native_units(self) -> None:
+        self.assert_reading(
+            "particulate",
+            "Humidity Sensor PM2.5",
+            "microgram / meter ** 3",
+            "μg/m³",
+            "pm25",
+        )
+        for label in ("Humidity Sensor PM2.5 AQI", "Humidity Sensor PM2.5 (ppm)"):
+            with self.subTest(label=label):
+                _, units = units_for_columns({"particulate": label}, _SELECTED)
+                self.assertEqual(units, {})
+                self.assertEqual(
+                    filter_pm25_units({"particulate": label}, {"particulate": "ug/m3"}),
+                    {},
+                )
+        for column in ("aqi_pm25", "pm25_aqi24hr", "pm25_ppm"):
+            with self.subTest(column=column):
+                _, units = units_for_columns(
+                    {column: "Humidity Sensor PM2.5"}, _SELECTED
+                )
+                self.assertEqual(units, {})
+                self.assertEqual(
+                    filter_pm25_units(
+                        {column: "Humidity Sensor PM2.5"}, {column: "ug/m3"}
+                    ),
+                    {},
+                )
+        for family in ("PM10", "HCHO", "TVOC"):
+            with self.subTest(family=family):
+                labels = {"concentration": f"Humidity Sensor {family}"}
+                _, inferred = units_for_columns(labels, _SELECTED)
+                self.assertEqual(inferred, {})
+                supplied = {"concentration": " mg/m3 "}
+                self.assertEqual(filter_pm25_units(labels, supplied), supplied)
+                payload = json.loads(
+                    build_discovery_messages(labels, supplied, _MQTT)[0][1]
+                )
+                self.assertEqual(payload["unit_of_measurement"], "mg/m³")
+                self.assertNotIn("device_class", payload)
+
+    def test_contextual_direction_and_speed_do_not_classify_unrelated_readings(
+        self,
+    ) -> None:
+        self.assert_reading(
+            "winddir",
+            "Wind Sensor Direction",
+            "angular_degree",
+            "°",
+            "wind_direction",
+            angular=True,
+        )
+        self.assert_reading(
+            "winddir",
+            "Direction",
+            "angular_degree",
+            "°",
+            "wind_direction",
+            angular=True,
+        )
+        self.assert_reading("winddir", "Wind Sensor Speed", "mph", "mph", "wind_speed")
+        self.assertIsNone(match_label_unit("Direction", column="bearing"))
+        self.assert_reading(
+            "bearing", "Temperature Sensor Direction", "fahrenheit", "°F", "temperature"
+        )
+
+    def test_rate_subtype_comes_from_reading_clause_and_known_column(self) -> None:
+        for label, rate in (
+            ("Rain Rate Sensor Event Rain", False),
+            ("Rain Rate Sensor Event Rain (Rain Rate)", False),
+            ("Rain Sensor Max Rain Rate", True),
+            ("Wind Monitor Rain Rate", True),
+            ("Rain Rate Sensor Temperature", False),
+        ):
+            with self.subTest(label=label):
+                self.assertEqual(is_rain_rate("reading", label), rate)
+        self.assertTrue(is_rain_rate("rainofhourly", "Event Rain"))
+        self.assert_reading(
+            "rainofhourly",
+            "Event Rain",
+            "inch / hour",
+            "in/h",
+            "precipitation_intensity",
         )
 
     def test_suffixed_wind_chill_uses_selected_units_without_converting_values(
@@ -285,6 +393,10 @@ class TestDecoratedMeasurements(TestCase):
             "pressure": "Pressure Sensor (Temperature Compensated)",
             "pm25_aqi24hr": "PM2.5",
             "chill": "WindChillF",
+            "humidity": "Pressure Monitor Relative Humidity",
+            "particulate": "Humidity Sensor PM2.5",
+            "event": "Rain Rate Sensor Event Rain",
+            "pool": "Pool Probe (Temperature)",
         }
         saved = dict.fromkeys(labels, "angular_degree") | {
             "temperature": "ug/m3",
@@ -292,6 +404,10 @@ class TestDecoratedMeasurements(TestCase):
             "pm25_aqi24hr": "ug/m3",
             "chill": "mph",
             "retired": "legacy-unit",
+            "humidity": "1e2 * pascal",
+            "particulate": "percent",
+            "event": "inch / hour",
+            "pool": "mph",
         }
         expected = dict.fromkeys(
             (name for name in labels if name.startswith("bearing")), "angular_degree"
@@ -299,6 +415,10 @@ class TestDecoratedMeasurements(TestCase):
             "temperature": "fahrenheit",
             "pressure": "1e2 * pascal",
             "chill": "fahrenheit",
+            "humidity": "percent",
+            "particulate": "microgram / meter ** 3",
+            "event": "inch",
+            "pool": "fahrenheit",
         }
         live = (
             "<table>"
