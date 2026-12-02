@@ -411,18 +411,35 @@ Temperature, humidity, pressure, wind-speed, and PM2.5 device classes likewise
 require compatible known units. A raw-name fallback without a unit is published
 as a generic sensor rather than guessing a device class.
 PM2.5 defaults to `ug/m3` when the receiver has no unit selector; an explicit
-selection takes precedence. Discovery publishes the canonical Home Assistant
-unit `μg/m³` (Greek mu, U+03BC), including for the 24-hour average.
-Only fields collected as observations enter online metadata and discovery;
+selection takes precedence. Microgram concentrations publish the canonical Home
+Assistant unit `μg/m³` (Greek mu, U+03BC), including for the 24-hour average.
+An explicit milligram setting publishes `mg/m³` on a generic sensor, without the
+PM2.5 device class. Readings are never converted between these units.
+Runtime metadata and discovery describe fields collected as observations;
 battery status, receiver IDs, clocks, and editable settings are excluded.
-Disconnected measurements with an unavailable value remain included. PM2.5
-recognition uses bounded `PM2.5` or `PM25` names, including `_24h` suffixes;
-PM10, ppm, and unrelated substrings do not acquire the PM2.5 class or default.
-Historical PM mass units on unsupported fields are suppressed in runtime
-metadata, including known microgram and milligram forms such as `ug/m3`, `mg/m3`,
-`mg/m³`, and `milligram / meter ** 3`. Recognition ignores casing and surrounding
-whitespace; retained unit strings remain unchanged. This filtering does not
-repair stored SQLite or Datasette metadata.
+Disconnected measurements with placeholders such as `--` or an explicitly empty
+`value=""` remain included with an unavailable value. Inputs without a value
+attribute remain excluded.
+
+PM2.5 recognition accepts `PM2.5`, `PM25`, `PM 2.5`, `PM-2.5`, and `PM_2.5`,
+with attached `in`, `indoor`, `out`, or `outdoor` suffixes and delimited suffixes
+such as `_24h`. `PM250`, `PM2.50`, and unrelated attached text do not match.
+An AQI or ppm/ppb ratio indication in either the column name or label prevents
+PM2.5 inference, even when the other contains a PM2.5 name. AQI remains generic
+without an inferred unit or device class.
+
+Historical mass units are suppressed at runtime and in discovery only for
+clearly incompatible fields: indices, explicit ppm/ppb ratios, and recognized
+temperature, humidity, wind, rain, pressure, and solar measurements. PM10, HCHO,
+TVOC, and unknown measurement types retain their supplied concentration units
+and publish as generic sensors; they receive no new default unit or device class.
+Known aliases include `ug/m3`, `ug/m³`, `μg/m3`, `µg/m3`, `ug/m^3`, `ug / m3`,
+their milligram equivalents, and the spelled-out expressions
+`microgram / meter ** 3` and `milligram / meter ** 3`. Recognition ignores casing
+and surrounding whitespace; retained metadata strings remain unchanged.
+Discovery also accepts padding around existing supported station units. Unknown
+unit strings are preserved in metadata but receive no invented discovery unit.
+This filtering does not repair stored SQLite or Datasette metadata.
 
 When upgrading an existing installation, changing a rate sensor from `in` to
 `in/h` or from `mm` to `mm/h` can trigger Home Assistant's unit-changed statistics
@@ -432,13 +449,36 @@ If historical readings already represented a rate and only their unit label was
 wrong, choose the option to update the old statistics' unit without converting
 their values.
 
-Existing PM2.5 sensors may also need statistics repair when an upgrade adds a
-unit to a previously unitless sensor or changes its unit spelling. Current Home
+Existing concentration sensors, including PM2.5 and PM10, may also need statistics
+repair when an upgrade restores a previously suppressed unit, adds a unit to a
+previously unitless sensor, or changes its unit spelling. Current Home
 Assistant MQTT versions normalize the two micro characters, so the spelling
 change alone does not always require repair. If Home Assistant reports an issue,
 follow the statistics repair instructions above. When the historical PM2.5
 readings already represented micrograms per cubic meter, update their unit
 without converting the values.
+
+Retired discovery configurations remain in the MQTT broker until explicitly
+removed. For old clock, ID, or battery entities such as `CurrTime`, `IDTran`,
+`outBattSta1`, or `pm25BattSta`, publish an empty retained payload to each retired
+entity's exact discovery topic. For example, with the default discovery prefix
+and client ID:
+
+```bash
+mosquitto_pub -h BROKER -t 'homeassistant/sensor/aw2sqlite_aw2sqlite/pm25BattSta/config' -r -n
+```
+
+Substitute your broker settings, configured `discovery_prefix` and `client_id`,
+and the retired column name. A restart republishes current entities but does not
+clear these old topics automatically. See
+[Home Assistant's discovery removal guidance](https://www.home-assistant.io/integrations/mqtt/#single-component-discovery-payload).
+
+The generated Datasette sidecar describes historical database columns as well as
+current sensors, so retired labels and units can remain there. For a current-only
+presentation, edit a separate copy of its `observations.columns` and
+`observations.units` mappings. Regenerating the sidecar, including with
+`aw2sqlite metadata --offline`, restores historical metadata from SQLite; it is
+not a cleanup operation. Keep the database's sensor-name mappings intact.
 
 Solar sensors use the station's selected unit to choose their discovery class.
 Supported station options are case-insensitive, so `W/m2`, `LUX`, and `FC`

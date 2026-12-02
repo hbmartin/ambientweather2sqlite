@@ -387,6 +387,7 @@ class TestMeasurementMetadata(TestCase):
         retained = {
             "pm25": mass_unit,
             "pm25_24h": mass_unit,
+            "PM10": mass_unit,
             "outTemp": "fahrenheit",
         }
         live = (
@@ -454,7 +455,12 @@ class TestMeasurementMetadata(TestCase):
         merged = previous.merged(MetadataSnapshot())
         self.assertEqual(
             merged.units,
-            {"pm25": original, "pm25_24h": original, "outTemp": "fahrenheit"},
+            {
+                "pm25": original,
+                "pm25_24h": original,
+                "PM10": original,
+                "outTemp": "fahrenheit",
+            },
         )
         self.assertEqual(set(merged.unit_macs), set(merged.units))
         self.assertEqual(previous.units, units)
@@ -479,3 +485,10 @@ class TestMeasurementMetadata(TestCase):
             assert snapshot is not None
             self.assertEqual(snapshot.units, {"pm25": "mg/m3"})
             self.assertEqual(query_sensor_metadata(database)[0][3], "mg/m3")
+            payload = json.loads(
+                build_discovery_messages(
+                    snapshot.display_labels(), snapshot.units, _MQTT
+                )[0][1]
+            )
+            self.assertEqual(payload["unit_of_measurement"], "mg/m³")
+            self.assertNotIn("device_class", payload)

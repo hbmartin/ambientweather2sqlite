@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from enum import StrEnum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     from .models import ColumnUnitMap, LabelMap
@@ -33,18 +33,41 @@ LABEL_TO_UNIT: dict[str, Units] = {
 
 _RAIN_RATE_LABEL = re.compile(r"\b(?:rain|rainfall)[\s_-]*rate\b", re.IGNORECASE)
 _RAIN_UNIT_TO_RATE_UNIT: dict[str, str] = {"in": "in/hr", "mm": "mm/hr"}
-_PM25_LABEL = re.compile(r"(?:^|[\W_])pm(?:2\.5|25)(?=$|[\W_])", re.IGNORECASE)
-_PM25_MASS_UNITS = frozenset(
-    {
-        "microgram / meter ** 3",
-        "ug/m3",
-        "\u03bcg/m³",
-        "\u00b5g/m³",
-        "milligram / meter ** 3",
-        "mg/m3",
-        "mg/m³",
-    }
+_PARTICLE_SUFFIX = r"(?:in(?:door)?|out(?:door)?)?(?=$|[\W_])"
+_PM25_LABEL = re.compile(
+    rf"(?:^|[\W_])pm[\s_-]*(?:2\.5|25){_PARTICLE_SUFFIX}", re.IGNORECASE
 )
+_OTHER_CONCENTRATION = re.compile(
+    rf"(?:^|[\W_])(?:pm[\s_-]*10{_PARTICLE_SUFFIX}|"
+    r"(?:hcho|tvoc|formaldehyde|volatile[\s_-]+organic[\s_-]+compounds?)(?=$|[\W_]))",
+    re.IGNORECASE,
+)
+_INDEX_OR_RATIO = re.compile(
+    r"aqi|air[\s_-]+quality[\s_-]+index|pp[mb](?=$|[\W_])", re.IGNORECASE
+)
+_MASS_UNIT_TO_HA_UNIT: dict[str, str] = {
+    alias.casefold(): ha_unit
+    for ha_unit, aliases in (
+        (
+            "μg/m³",
+            (
+                "microgram / meter ** 3",
+                *(
+                    f"{prefix}g{suffix}"
+                    for prefix in ("u", "μ", "µ")
+                    for suffix in ("/m3", "/m³", "/m^3", " / m3")
+                ),
+            ),
+        ),
+        (
+            "mg/m³",
+            ("milligram / meter ** 3", "mg/m3", "mg/m³", "mg/m^3", "mg / m3"),
+        ),
+    )
+    for alias in aliases
+}
+
+type _FieldCategory = Units | Literal["concentration", "index_or_ratio"] | None
 
 # https://github.com/hgrecco/pint/blob/master/pint/default_en.txt
 AW_UNIT_TO_PINT_UNIT: dict[str, str] = {
@@ -81,39 +104,52 @@ PINT_UNIT_TO_AW_UNIT: dict[str, str] = {
 }
 
 
-def match_label_unit(label: str) -> Units | None:
-    """Match categories in precedence order, using bounded PM2.5 tokens.
-
-    LABEL_TO_UNIT is ordered so that "winddir" matches before "wind".
-    """
-    normalized_label = label.lower()
-    for substr, unit in LABEL_TO_UNIT.items():
-        matches = (
-            is_pm25_measurement(label)
-            if unit == Units.PM2_5
-            else substr.lower() in normalized_label
-        )
-        if matches:
-            return unit
+def _field_category(label: str, column: str = "") -> _FieldCategory:
+    """Resolve measurement semantics before interpreting concentration units."""
+    texts = (label, column)
+    if any(_INDEX_OR_RATIO.search(text) for text in texts):
+        return "index_or_ratio"
+    if any(_PM25_LABEL.search(text) for text in texts):
+        return Units.PM2_5
+    if any(_OTHER_CONCENTRATION.search(text) for text in texts):
+        return "concentration"
+    for text in texts:
+        for substring, unit in LABEL_TO_UNIT.items():
+            if unit != Units.PM2_5 and substring.lower() in text.lower():
+                return unit
     return None
 
 
+def match_label_unit(label: str, *, column: str = "") -> Units | None:
+    """Match supported categories with optional column context and index vetoes.
+
+    LABEL_TO_UNIT is ordered so that "winddir" matches before "wind".
+    """
+    category = _field_category(label, column)
+    return category if isinstance(category, Units) else None
+
+
 def is_pm25_measurement(label: str) -> bool:
-    """Recognize PM2.5/PM25 measurements, including separator-delimited suffixes."""
-    return _PM25_LABEL.search(label) is not None
+    """Recognize PM2.5 variants and location suffixes, excluding indices/ratios."""
+    return _field_category(label) == Units.PM2_5
+
+
+def mass_concentration_unit(unit: str) -> str | None:
+    """Recognize finite mass aliases without rewriting stored unit strings."""
+    return _MASS_UNIT_TO_HA_UNIT.get(unit.strip().casefold())
 
 
 def filter_pm25_units(labels: LabelMap, units: ColumnUnitMap) -> ColumnUnitMap:
-    """Suppress known PM mass units outside the supported measurement category.
+    """Suppress legacy mass units only on clearly incompatible measurements.
 
-    Normalize only for recognition; retained unit strings remain unchanged.
+    Unknown fields and other concentrations retain their original unit strings.
     """
     return {
         name: unit
         for name, unit in units.items()
-        if unit.strip().casefold() not in _PM25_MASS_UNITS
-        or is_pm25_measurement(name)
-        or is_pm25_measurement(labels.get(name, name))
+        if mass_concentration_unit(unit) is None
+        or _field_category(labels.get(name, name), name)
+        in (None, "concentration", Units.PM2_5)
     }
 
 
@@ -130,8 +166,10 @@ def units_for_columns(
     labels_with_units: LabelMap = {}
     for column, label in labels.items():
         labels_with_units[column] = label
-        rate = is_rain_rate(column, label)
-        if (unit := Units.RAINFALL if rate else match_label_unit(label)) is None:
+        category = _field_category(label, column)
+        rate = category != "index_or_ratio" and is_rain_rate(column, label)
+        unit = Units.RAINFALL if rate else category
+        if not isinstance(unit, Units):
             continue
         if (raw_unit := units.get(unit)) is None:
             continue
