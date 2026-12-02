@@ -418,6 +418,11 @@ topics and sensor identifiers are preserved when the collector restarts.
 Rate detection uses the resolved reading clause, so `Rain Rate Sensor Event Rain`
 is an accumulation while `Wind Monitor Rain Rate` is a rate. The known
 `rainofhourly` field keeps its rate override.
+Parenthesized `Rain Rate` or `Rainfall Rate` can refine generic rainfall, as in
+`Rain Sensor (Rain Rate)`. Explicit outside rate text wins; otherwise outside
+event/daily/hourly/weekly/monthly/yearly/total/accumulation text retains its total
+subtype. Thus `Event Rain (Rain Rate)` remains an accumulation. Column fallback
+also recognizes `rainrate` when the label supplies no measurement category.
 
 Wind and gust direction labels use degrees (`°`) with `device_class:
 wind_direction` and `state_class: measurement_angle`. Home Assistant then uses
@@ -481,20 +486,31 @@ override the selected units or convert readings. `Rain Sensor Temperature`,
 temperature unit; `AQI Monitor Humidity` uses percent. AQI/ppm/ppb markers in
 the device prefix do not suppress a valid companion, but markers in its
 measurement clause still apply: `AQI Sensor Temperature (ppm)` stays generic.
+Numbered and unit-suffixed physical names such as `Temperature1`, `Temp1`,
+`TempF`, and `Humidity1`, and joined names such as `WindGust`, `RainfallRate`,
+and `SolarRadiation`, remain recognized. Physical aliases and the legacy physical
+fallback precede concentration-family inference within the selected reading:
+`TVOC Humidity1` is humidity, and an unknown label on `pm25_temp1` is temperature.
+These suffixes identify categories; the selected unit still controls metadata.
+
 A parenthetical description cannot replace an outside measurement:
 `Wind Sensor Speed (Temperature Compensated)` remains wind speed,
 `Pressure Sensor (Temperature Compensated)` remains pressure, and
-`Humidity Sensor (Wind Shielded)` remains humidity. Descriptive uses such as
-“temperature compensated” and “wind shielded” are excluded from physical matching
-even without parentheses. When no outside measurement is known, a parenthesized
-measurement can identify it: `Pool Probe (Temperature)` uses temperature and
-`Sensor (Humidity)` uses percent. AQI/ppm/ppb qualifiers inside parentheses still
-apply to the reading.
+`Humidity Sensor (Wind Shielded)` remains humidity. A measurement followed by
+`shield`, `shielded`, `protected`, `compensated`, or `corrected` is descriptive
+when another measurement remains in context, including joined and separated
+forms. The only measurement is preserved: `Outdoor Temperature Compensated`
+remains temperature. When no outside measurement is known, parentheses before
+or after a device word can identify it: `Pool (Temperature) Probe` and
+`Pool Probe (Temperature)` use temperature, while `Sensor (Humidity)` uses
+percent. AQI/ppm/ppb qualifiers inside parentheses still apply to the reading.
 
 `Wind Sensor Direction` uses degrees; a bare “Direction” or “Speed” needs wind/gust
 device context or supporting column information. `Humidity Sensor PM2.5` is a
 concentration, while an actual AQI/ratio marker on that reading or its column still
-prevents concentration inference. Wind Chill, including joined
+prevents concentration inference. A device-prefix AQI marker does not veto a
+recognized companion: `AQI Sensor PM2.5` remains a concentration. Wind Chill,
+including joined
 `WindChillF` and `WindChillC`, is temperature and uses the selected temperature
 unit without converting readings based on its name. Other unresolved mixed labels
 retain their existing keyword priority within the selected reading clause; there
@@ -558,6 +574,7 @@ Other classification corrections can also cause a unit-changed repair issue:
 | Wind Chill | Wind-speed unit, such as `mph` | Selected temperature unit, such as `°F` |
 | Companion temperature, such as Rain Sensor Temperature | Device-family unit, such as `in` | Selected temperature unit |
 | Companion humidity or pressure | Device-family unit | `%` or selected pressure unit |
+| Restored numbered, joined, or parenthesized readings | Missing or incorrect unit | Selected measurement unit |
 | PM2.5 companion, such as Humidity Sensor PM2.5 | Incorrect device-family unit, such as `%` | Selected/default concentration unit |
 | Event Rain on a Rain Rate sensor | Rate unit, such as `in/h` | Accumulation unit, such as `in` |
 | AQI or incompatible ppm/ppb fields | An incorrectly inferred physical or mass unit | Removed; supplied native ratio units remain |
