@@ -139,7 +139,8 @@ class TestMeasurementPrecedence(TestCase):
                 self.assertEqual(units, {"sensor": "angular_degree"})
                 payload = _payloads(display, units)["sensor"]
                 self.assertEqual(payload["unit_of_measurement"], "°")
-                self.assertNotIn("device_class", payload)
+                self.assertEqual(payload["device_class"], "wind_direction")
+                self.assertEqual(payload["state_class"], "measurement_angle")
         for label in ("Wind Speed", "Gust Speed"):
             self.assertEqual(match_label_unit(label), Units.WIND)
 
@@ -203,6 +204,7 @@ class TestMeasurementPrecedence(TestCase):
             payloads = _payloads(snapshot.display_labels(), snapshot.units)
             self.assertEqual(snapshot.units["windir"], "angular_degree")
             self.assertEqual(payloads["windir"]["unit_of_measurement"], "°")
-            self.assertNotIn("device_class", payloads["windir"])
+            self.assertEqual(payloads["windir"]["device_class"], "wind_direction")
+            self.assertEqual(payloads["windir"]["state_class"], "measurement_angle")
             self.assertEqual(payloads["avgwind"]["device_class"], "wind_speed")
             self.assertEqual(extract_values(live)["windir"], 271)
