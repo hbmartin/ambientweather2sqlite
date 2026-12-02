@@ -421,8 +421,13 @@ is an accumulation while `Wind Monitor Rain Rate` is a rate. The known
 Parenthesized `Rain Rate` or `Rainfall Rate` can refine generic rainfall, as in
 `Rain Sensor (Rain Rate)`. Explicit outside rate text wins; otherwise outside
 event/daily/hourly/weekly/monthly/yearly/total/accumulation text retains its total
-subtype. Thus `Event Rain (Rain Rate)` remains an accumulation. Column fallback
-also recognizes `rainrate` when the label supplies no measurement category.
+subtype, as do today, 24h/24 hours, storm, accumulated, cumulative, and since
+qualifiers. Accumulation qualifiers in the reading clause or attached parentheses
+also prevent note-based rate refinement: `Rain Sensor Total (Rain Rate)` and
+`Rain (Total) (Rain Rate)` remain totals. A note must identify a rate measurement,
+optionally with channel or unit qualifiers; a device reference such as
+`(Rain Rate Sensor)` does not qualify. Column fallback recognizes `rainrate` when
+the label supplies no measurement category, and the `rainofhourly` override remains.
 
 Wind and gust direction labels use degrees (`°`) with `device_class:
 wind_direction` and `state_class: measurement_angle`. Home Assistant then uses
@@ -488,22 +493,34 @@ the device prefix do not suppress a valid companion, but markers in its
 measurement clause still apply: `AQI Sensor Temperature (ppm)` stays generic.
 Numbered and unit-suffixed physical names such as `Temperature1`, `Temp1`,
 `TempF`, and `Humidity1`, and joined names such as `WindGust`, `RainfallRate`,
-and `SolarRadiation`, remain recognized. Physical aliases and the legacy physical
-fallback precede concentration-family inference within the selected reading:
+and `SolarRadiation`, remain recognized. Bounded physical aliases and these
+decorated forms precede concentration-family inference within the selected reading:
 `TVOC Humidity1` is humidity, and an unknown label on `pm25_temp1` is temperature.
-These suffixes identify categories; the selected unit still controls metadata.
+Legacy substring matching is a final compatibility fallback after bounded
+reading, device-prefix, and parenthetical candidates fail. Ordinary words such
+as `windowsill`, `train`, and `compressor` cannot override a recognized device
+category or count as evidence for erasing another measurement. These suffixes
+identify categories; the selected unit still controls metadata.
 
 A parenthetical description cannot replace an outside measurement:
 `Wind Sensor Speed (Temperature Compensated)` remains wind speed,
 `Pressure Sensor (Temperature Compensated)` remains pressure, and
 `Humidity Sensor (Wind Shielded)` remains humidity. A measurement followed by
 `shield`, `shielded`, `protected`, `compensated`, or `corrected` is descriptive
-when another measurement remains in context, including joined and separated
-forms. The only measurement is preserved: `Outdoor Temperature Compensated`
-remains temperature. When no outside measurement is known, parentheses before
+when another bounded outside measurement remains in context, including joined
+and separated forms. Parenthetical text never causes an outside measurement
+to be erased. Existing ambiguous device descriptions such as
+`Pressure Sensor Temperature Compensated` retain the device category. The only
+measurement is preserved: `Outdoor Temperature Compensated` remains temperature
+when the column supplies no category. A label supported only by such descriptive
+text is weaker than an informative column: `Wind Shielded` on column `inTemp`
+uses temperature. When no outside measurement is known, parentheses before
 or after a device word can identify it: `Pool (Temperature) Probe` and
 `Pool Probe (Temperature)` use temperature, while `Sensor (Humidity)` uses
-percent. AQI/ppm/ppb qualifiers inside parentheses still apply to the reading.
+percent. AQI/ppm/ppb qualifiers in the reading's own group or after the device
+word still apply. Independent prefix groups do not contaminate a companion:
+`Outdoor (AQI) Sensor (Temperature)` is temperature, while
+`Sensor (Temperature AQI)` stays generic.
 
 `Wind Sensor Direction` uses degrees; a bare “Direction” or “Speed” needs wind/gust
 device context or supporting column information. `Humidity Sensor PM2.5` is a

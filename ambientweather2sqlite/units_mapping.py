@@ -34,7 +34,8 @@ _RAIN_RATE_LABEL = re.compile(
     r"(?:^|[\W_])(?:rain|rainfall)[\s_-]*rate\d*(?=$|[\W_])", re.IGNORECASE
 )
 _RAIN_TOTAL_LABEL = re.compile(
-    r"(?:^|[\W_])(?:event|daily|hourly|weekly|monthly|yearly|total|accumulation)"
+    r"(?:^|[\W_])(?:event|daily|hourly|weekly|monthly|yearly|total|today|storm|"
+    r"accumulat(?:ion|ed)|cumulative|since|24[\W_]*(?:h|hours?))"
     r"(?=$|[\W_]|rain)"
 )
 _RAIN_UNIT_TO_RATE_UNIT: dict[str, str] = {"in": "in/hr", "mm": "mm/hr"}
@@ -112,13 +113,29 @@ _MASS_UNIT_TO_HA_UNIT: dict[str, str] = {
 
 type _IndexCategory = Literal["aqi", "ratio"]
 type _FieldCategory = Units | Literal["concentration"] | _IndexCategory | None
-type _ReadingCandidate = tuple[_FieldCategory, str, str]
+
+
+@dataclass(frozen=True, slots=True)
+class _Parenthetical:
+    start: int
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class _ReadingCandidate:
+    text: str
+    scope: str
+    rain_context: str
+    notes: tuple[str, ...]
+    source: Literal["reading", "prefix", "note"]
+    descriptive: bool = False
 
 
 @dataclass(frozen=True, slots=True)
 class _ResolvedMeasurement:
     category: _FieldCategory
     rain_rate: bool = False
+    descriptive: bool = False
 
 
 # https://github.com/hgrecco/pint/blob/master/pint/default_en.txt
@@ -204,31 +221,33 @@ def _retain_reading(match: re.Match[str]) -> str:
     return match["reading"].ljust(len(match[0]))
 
 
-def _reading_parts(normalized_text: str) -> tuple[str, str]:
-    """Mask descriptions only when another measurement remains in context."""
-    outside = _without_parentheticals(normalized_text)
-    notes = _parenthetical_text(normalized_text)
+def _reading_parts(text: str, *, other: str = "") -> tuple[str, bool]:
+    """Only bounded outside evidence may suppress a descriptive reading."""
+    masked = _DESCRIPTIVE_PHRASE.sub(_blank_match, text)
     if (
-        _named_category(_DESCRIPTIVE_PHRASE.sub(_blank_match, outside + " " + notes))
-        is not None
+        _named_category(masked) is not None
+        or _named_category(_DESCRIPTIVE_PHRASE.sub(_blank_match, other)) is not None
     ):
-        return (
-            _DESCRIPTIVE_PHRASE.sub(_blank_match, outside),
-            _DESCRIPTIVE_PHRASE.sub(_blank_match, notes),
-        )
-    return (
-        _DESCRIPTIVE_PHRASE.sub(_retain_reading, outside),
-        _DESCRIPTIVE_PHRASE.sub(_retain_reading, notes),
-    )
+        return masked, False
+    retained = _DESCRIPTIVE_PHRASE.sub(_retain_reading, text)
+    return retained, retained != text
 
 
-def _parenthetical_text(normalized_text: str) -> str:
-    """Collect possible standalone measurements, including nested groups."""
-    contents: list[str] = []
-    while matches := tuple(_PARENTHETICAL.finditer(normalized_text)):
-        contents.extend(match[0][1:-1] for match in matches)
-        normalized_text = _PARENTHETICAL.sub(_blank_match, normalized_text)
-    return " ".join(contents)
+def _parenthetical_groups(text: str) -> tuple[_Parenthetical, ...]:
+    """Keep independent groups separate, retaining nested qualifiers in each."""
+    groups: list[_Parenthetical] = []
+    depth = 0
+    start = 0
+    for position, char in enumerate(text):
+        if char == "(":
+            if depth == 0:
+                start = position
+            depth += 1
+        elif char == ")" and depth:
+            depth -= 1
+            if depth == 0:
+                groups.append(_Parenthetical(start, text[start + 1 : position]))
+    return tuple(groups)
 
 
 def _index_category(text: str) -> _IndexCategory | None:
@@ -252,7 +271,7 @@ def _concentration_category(text: str) -> Units | Literal["concentration"] | Non
 def _named_category(
     normalized_text: str, *, wind_context: bool = False
 ) -> _FieldCategory:
-    """Prefer named physical readings, then legacy physical aliases, then families."""
+    """Match bounded physical aliases and decorated forms before families."""
     if _WIND_CHILL.search(normalized_text):
         return Units.TEMPERATURE
     if _WIND_DIRECTION.search(normalized_text) or (
@@ -265,77 +284,107 @@ def _named_category(
         pattern = _MEASUREMENT_WORDS.get(
             keyword.casefold(), re.escape(keyword.casefold())
         )
-        if re.search(rf"(?:^|[\W_]){pattern}(?=$|[\W_])", normalized_text):
+        if re.search(rf"(?:^|[\W_]){pattern}(?:\d+|[fc])?(?=$|[\W_])", normalized_text):
             return category
-    return _basic_physical_category(normalized_text) or _concentration_category(
-        normalized_text
-    )
+    return _concentration_category(normalized_text)
 
 
-def _reading_candidates(
-    normalized_text: str, *, wind_context: bool
-) -> tuple[tuple[_ReadingCandidate, ...], str]:
+def _reading_candidates(normalized_text: str) -> tuple[_ReadingCandidate, ...]:
     """Keep each physical candidate paired with its own index/ratio scope."""
-    outside, notes = _reading_parts(normalized_text)
-    if devices := tuple(
-        _DEVICE_WORD.finditer(_without_parentheticals(normalized_text))
-    ):
+    outside = _without_parentheticals(normalized_text)
+    groups = _parenthetical_groups(normalized_text)
+    notes = tuple(_reading_parts(group.text, other=outside)[0] for group in groups)
+
+    def candidate(
+        text: str,
+        scope: str,
+        rain_context: str,
+        source: Literal["reading", "prefix", "note"],
+        *,
+        other: str = "",
+    ) -> _ReadingCandidate:
+        text, descriptive = _reading_parts(text, other=other)
+        return _ReadingCandidate(text, scope, rain_context, notes, source, descriptive)
+
+    candidates: list[_ReadingCandidate] = []
+    cutoff = 0
+    if devices := tuple(_DEVICE_WORD.finditer(outside)):
         device = devices[-1]
+        cutoff = device.end()
+        scope = normalized_text[cutoff:]
+        clause = outside[cutoff:]
         prefix = outside[: device.start()]
-        scope = normalized_text[device.end() :]
-        clause = outside[device.end() :]
-        context = wind_context or _named_category(prefix) in (
-            Units.WIND,
-            Units.WIND_DIRECTION,
-        )
-        return (
+        candidates.extend(
             (
-                (_named_category(clause, wind_context=context), clause, scope),
-                (_named_category(prefix), prefix, normalized_text),
-                (
-                    _named_category(notes, wind_context=context),
-                    notes,
-                    _parenthetical_text(normalized_text) + " " + scope,
-                ),
-            ),
-            notes,
+                candidate(clause, scope, clause, "reading", other=prefix),
+                candidate(prefix, normalized_text, clause, "prefix", other=clause),
+            )
         )
-    return (
-        (
-            (
-                _named_category(outside, wind_context=wind_context),
-                outside,
-                normalized_text,
-            ),
-            (_named_category(notes, wind_context=wind_context), notes, normalized_text),
-        ),
-        notes,
+    else:
+        scope = normalized_text
+        candidates.append(candidate(outside, scope, outside, "reading"))
+    candidates.extend(
+        candidate(
+            group.text,
+            scope if group.start >= cutoff else group.text + " " + scope,
+            outside,
+            "note",
+            other=outside,
+        )
+        for group in groups
     )
+    return tuple(candidates)
 
 
-def _reading_is_rain_rate(reading: str, notes: str) -> bool:
-    """Refine generic rainfall without overriding an explicit outside subtype."""
-    if _RAIN_RATE_LABEL.search(reading):
-        return True
-    if _RAIN_TOTAL_LABEL.search(reading):
+def _reading_is_rain_rate(candidate: _ReadingCandidate) -> bool:
+    """Use reading qualifiers before interpreting a note as a rate measurement."""
+    if candidate.source == "prefix" and _RAIN_TOTAL_LABEL.search(
+        candidate.rain_context
+    ):
         return False
-    return _RAIN_RATE_LABEL.search(notes) is not None
+    if candidate.source != "note" and _RAIN_RATE_LABEL.search(candidate.text):
+        return True
+    if _RAIN_TOTAL_LABEL.search(candidate.text + " " + candidate.rain_context) or any(
+        _RAIN_TOTAL_LABEL.search(note) for note in candidate.notes
+    ):
+        return False
+    return any(
+        _RAIN_RATE_LABEL.search(note) is not None and not _DEVICE_WORD.search(note)
+        for note in candidate.notes
+    )
 
 
 def _resolve_text(
     normalized_text: str, *, wind_context: bool = False
 ) -> _ResolvedMeasurement:
     """Resolve text normalized by _resolve_field; preserve index evidence in notes."""
-    candidates, notes = _reading_candidates(normalized_text, wind_context=wind_context)
-    for category, reading, scope in candidates:
-        if category is not None:
-            selected_category = _index_category(scope) or category
-            return _ResolvedMeasurement(
-                selected_category,
-                selected_category == Units.RAINFALL
-                and _reading_is_rain_rate(reading, notes),
-            )
+    candidates = _reading_candidates(normalized_text)
+    context = wind_context or any(
+        candidate.source == "prefix"
+        and _named_category(candidate.text) in (Units.WIND, Units.WIND_DIRECTION)
+        for candidate in candidates
+    )
+    for candidate in candidates:
+        if (
+            category := _named_category(candidate.text, wind_context=context)
+        ) is not None:
+            return _resolve_candidate(candidate, category)
+    for candidate in candidates:
+        if (category := _basic_physical_category(candidate.text)) is not None:
+            return _resolve_candidate(candidate, category)
     return _ResolvedMeasurement(_index_category(normalized_text))
+
+
+def _resolve_candidate(
+    candidate: _ReadingCandidate, category: _FieldCategory
+) -> _ResolvedMeasurement:
+    index = _index_category(candidate.scope)
+    selected = index or category
+    return _ResolvedMeasurement(
+        selected,
+        selected == Units.RAINFALL and _reading_is_rain_rate(candidate),
+        candidate.descriptive and index is None,
+    )
 
 
 def _resolve_field(label: str, column: str = "") -> _ResolvedMeasurement:
@@ -352,7 +401,9 @@ def _resolve_field(label: str, column: str = "") -> _ResolvedMeasurement:
         label,
         wind_context=column_reading.category in (Units.WIND, Units.WIND_DIRECTION),
     )
-    if label_reading.category not in (None, "concentration", Units.PM2_5):
+    if label_reading.descriptive and column_reading.category is not None:
+        selected = column_reading
+    elif label_reading.category not in (None, "concentration", Units.PM2_5):
         selected = label_reading
     elif column_reading.category in ("aqi", "ratio") or label_reading.category is None:
         selected = column_reading

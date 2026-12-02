@@ -172,17 +172,20 @@ class TestDecoratedMeasurements(TestCase):
         )
 
     def test_every_direction_label_and_column_has_deterministic_coverage(self) -> None:
-        for label in _DIRECTIONS:
-            for column, display in (("bearing", label), (label, "Unknown")):
-                with self.subTest(column=column, label=display):
-                    self.assert_reading(
-                        column,
-                        display,
-                        "angular_degree",
-                        "°",
-                        "wind_direction",
-                        angular=True,
-                    )
+        for original in _DIRECTIONS:
+            for separator in ("", " ", "_", "-", "\u00a0"):
+                decorated = original.replace("WindDir", f"Wind{separator}Dir")
+                for label in (decorated.lower(), decorated.upper()):
+                    for column, display in (("bearing", label), (label, "Unknown")):
+                        with self.subTest(column=column, label=display):
+                            self.assert_reading(
+                                column,
+                                display,
+                                "angular_degree",
+                                "°",
+                                "wind_direction",
+                                angular=True,
+                            )
 
     def test_direction_decorations_are_not_arbitrary_substring_matches(self) -> None:
         for label in (
@@ -209,7 +212,7 @@ class TestDecoratedMeasurements(TestCase):
         label = original.replace(" ", separator)
         self.assert_reading(
             "reading",
-            label.upper() if case == "upper" else label,
+            label.upper() if case == "upper" else label.lower(),
             unit,
             ha_unit,
             device_class,
@@ -219,9 +222,14 @@ class TestDecoratedMeasurements(TestCase):
         )
 
     def test_every_companion_has_deterministic_coverage(self) -> None:
-        for label, unit, ha_unit, device_class in _READINGS:
-            with self.subTest(label=label):
-                self.assert_reading("reading", label, unit, ha_unit, device_class)
+        for original, unit, ha_unit, device_class in _READINGS:
+            for separator in (" ", "_", "-", "\u00a0"):
+                decorated = original.replace(" ", separator)
+                for label in (decorated.lower(), decorated.upper()):
+                    with self.subTest(label=label):
+                        self.assert_reading(
+                            "reading", label, unit, ha_unit, device_class
+                        )
 
     def test_descriptive_predicates_are_conditional_on_other_measurements(self) -> None:
         for predicate in (
