@@ -119,7 +119,12 @@ Rate** label, case-insensitively, including **Rain-Rate**, **Rain_Rate**, and
 **Wind Monitor Rain Rate** is a rate. Normal successful startup supplies corrected
 rate units. A parenthesized **Rain Rate** can refine generic rainfall, so
 **Rain Sensor (Rain Rate)** is a rate; explicit outside accumulation text such as
-**Event Rain (Rain Rate)** remains a total. A recognized outside rate takes
+**Event Rain (Rain Rate)** remains a total. Today, 24h/24 hours, storm,
+accumulated, cumulative, and since qualifiers also identify totals. Accumulation
+qualifiers in the reading clause or another note block rate refinement, as in
+**Rain Sensor Total (Rain Rate)** and **Rain (Total) (Rain Rate)**. Channel and
+unit qualifiers on a rate note are accepted, but **(Rain Rate Sensor)** is a
+device reference rather than a rate reading. A recognized outside rate takes
 precedence over time-period words. The discovery builder also defensively
 normalizes recognized length units to hourly units when supplied with older rate
 metadata. Rainfall sensors with missing,
@@ -148,10 +153,19 @@ such as Wind Sensor Speed (Temperature Compensated) do not replace the reading.
 Parenthesized measurements can precede the device word, as in
 **Pool (Temperature) Probe**. Numbered/unit-suffixed and joined physical names
 such as **Temperature1**, **TempF**, **WindGust**, and **SolarRadiation** are
-recognized before concentration-family fallback. Descriptive predicates such as
+recognized before concentration-family fallback. Legacy substring guesses are
+tried only after bounded candidates fail, so words such as **windowsill** and
+**train** cannot replace a recognized device category. Descriptive predicates such as
 **shielded**, **protected**, **compensated**, and **corrected** are ignored only
-when another measurement remains; **Outdoor Temperature Compensated** retains
-its temperature unit. An AQI device prefix does not veto a recognized companion:
+when another bounded outside measurement remains; parentheses cannot erase an
+outside reading. **Outdoor Temperature Compensated** retains its temperature
+unit when the column is uninformative; an informative column takes precedence
+over a label supported only by descriptive text. Existing ambiguous descriptions
+such as **Pressure Sensor Temperature Compensated** retain their device category.
+Parenthetical groups keep their own AQI/ratio context:
+**Outdoor (AQI) Sensor (Temperature)** is temperature, while
+**Sensor (Temperature AQI)** remains generic. An AQI device prefix does not veto
+a recognized companion:
 **AQI Sensor PM2.5** remains a concentration, with reading-level and column
 AQI/ratio markers still taking precedence.
 If Home Assistant reports a unit change, follow the same repair instructions;
