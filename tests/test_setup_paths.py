@@ -56,7 +56,7 @@ class TestDatabasePaths(TestCase):
                 patch("ambientweather2sqlite.cli.commands.start_daemon") as daemon,
                 patch("ambientweather2sqlite.station_http._receiver_lock") as locks,
                 patch("socket.getaddrinfo") as dns,
-                patch("ambientweather2sqlite.mureq.get") as get,
+                patch("ambientweather2sqlite.station_http.fetch_page") as get,
                 patch("ambientweather2sqlite.mureq.post") as post,
                 patch("sys.stderr", new_callable=io.StringIO) as errors,
                 self.assertRaises(SystemExit) as raised,

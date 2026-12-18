@@ -37,11 +37,11 @@ class TestHttpValidation(TestCase):
                         parse_http_url(url)
                     self.assertEqual(str(raised.exception), diagnostic)
                     with (
-                        patch("ambientweather2sqlite.mureq.get") as get,
+                        patch("ambientweather2sqlite.station_http.fetch_page") as get,
                         patch("socket.getaddrinfo") as dns,
                         self.assertRaises(HTTPException) as request_error,
                     ):
-                        station_get(url, auto_retry=True, timeout=1.5)
+                        station_get(url, auto_retry=True)
                     self.assertEqual(
                         str(request_error.exception),
                         f"Invalid receiver URL: {diagnostic}",
@@ -95,7 +95,9 @@ class TestHttpValidation(TestCase):
         url = "HtTp://BÜCHER.local:8080/live?raw=1#top"
         with (
             patch("socket.getaddrinfo") as dns,
-            patch("ambientweather2sqlite.mureq.get", return_value="page") as get,
+            patch(
+                "ambientweather2sqlite.station_http.fetch_page", return_value="page"
+            ) as get,
             patch(
                 "ambientweather2sqlite.http_validation.urlsplit",
                 wraps=http_validation.urlsplit,
@@ -105,10 +107,10 @@ class TestHttpValidation(TestCase):
                 wraps=http_validation._normalized_host,  # noqa: SLF001
             ) as normalize,
         ):
-            self.assertEqual(station_get(url, auto_retry=True, timeout=1.5), "page")
+            self.assertEqual(station_get(url, auto_retry=True), "page")
         parse.assert_called_once_with(url)
         normalize.assert_called_once_with("bücher.local", bracketed=False)
-        get.assert_called_once_with(url, auto_retry=True, timeout=1.5)
+        get.assert_called_once_with(url)
         dns.assert_not_called()
 
     def test_normalized_hosts_preserve_ipv6_scopes_and_idna_equivalence(self) -> None:
@@ -147,7 +149,7 @@ class TestHttpValidation(TestCase):
         with (
             patch("socket.getaddrinfo") as dns,
             patch("ambientweather2sqlite.station_http._receiver_lock") as lock,
-            patch("ambientweather2sqlite.mureq.get") as get,
+            patch("ambientweather2sqlite.station_http.fetch_page") as get,
         ):
             parts = parse_http_url(url)
         self.assertEqual(parts.geturl(), url)

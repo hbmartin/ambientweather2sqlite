@@ -1,15 +1,23 @@
-"""Serialize receiver requests, admitting waiting collectors before API traffic."""
+"""Serialize receiver requests, admitting waiting collectors before API traffic.
+
+The receiver's embedded web server is fragile, so every request to it is
+polite: one request per host at a time, a fresh connection per attempt that is
+closed as soon as the page ends and always within 10 s, and a cool-off after any
+transport failure before the next request to that host.
+"""
 
 from __future__ import annotations
 
+import time
 from collections import deque
 from contextlib import contextmanager
 from http.client import HTTPException
 from threading import Condition, Lock
-from typing import TYPE_CHECKING, Literal, Self
+from typing import TYPE_CHECKING, Final, Literal, Self
 from weakref import WeakValueDictionary
 
-from . import mureq
+from ambientweather2sqlite.receiver_fetch import fetch_page
+
 from .http_validation import normalized_http_host
 
 if TYPE_CHECKING:
@@ -20,11 +28,16 @@ if TYPE_CHECKING:
 
 type RequestPriority = Literal["collector", "normal"]
 
+# After a transport failure, leave the receiver alone this long before any
+# caller sends it another request, including an automatic retry.
+FAILURE_COOLOFF_SECONDS: Final = 10.0
+
 
 class _ReceiverGate:
     """A non-preemptive priority gate with FIFO ordering within each class."""
 
-    def __init__(self) -> None:
+    def __init__(self, address: str) -> None:
+        self.address = address
         self._condition = Condition()
         self._queues: dict[RequestPriority, deque[object]] = {
             "collector": deque(),
@@ -95,6 +108,9 @@ class _ReceiverGate:
 
 _REGISTRY_LOCK = Lock()
 _RECEIVER_LOCKS: WeakValueDictionary[str, _ReceiverGate] = WeakValueDictionary()
+# Monotonic time before which a host that just failed must not be contacted.
+# Kept apart from the weakly held gates so it survives between requests.
+_NEXT_REQUEST_AT: dict[str, float] = {}
 
 
 def _receiver_lock(url: str) -> _ReceiverGate:
@@ -102,16 +118,65 @@ def _receiver_lock(url: str) -> _ReceiverGate:
     with _REGISTRY_LOCK:
         request_lock = _RECEIVER_LOCKS.get(address)
         if request_lock is None:
-            request_lock = _ReceiverGate()
+            request_lock = _ReceiverGate(address)
             _RECEIVER_LOCKS[address] = request_lock
         return request_lock
+
+
+def _start_cooloff(address: str) -> None:
+    """Hold every caller off this host, pruning cool-offs that have expired."""
+    now = time.monotonic()
+    with _REGISTRY_LOCK:
+        for expired in [host for host, at in _NEXT_REQUEST_AT.items() if at <= now]:
+            del _NEXT_REQUEST_AT[expired]
+        _NEXT_REQUEST_AT[address] = now + FAILURE_COOLOFF_SECONDS
+
+
+def _cooloff_remaining(address: str) -> float:
+    with _REGISTRY_LOCK:
+        next_request_at = _NEXT_REQUEST_AT.get(address)
+    if next_request_at is None:
+        return 0.0
+    return max(0.0, next_request_at - time.monotonic())
+
+
+def _wait_for_cooloff(address: str) -> None:
+    """Sleep out a recent failure's cool-off while holding the host's gate."""
+    if (remaining := _cooloff_remaining(address)) > 0:
+        time.sleep(remaining)
+
+
+def _fetch_once(url: str, address: str) -> str:
+    """Send one request on a fresh connection; a transport failure starts a cool-off."""
+    _wait_for_cooloff(address)
+    try:
+        return fetch_page(url)
+    except (TimeoutError, HTTPException):
+        _start_cooloff(address)
+        raise
+    except (OSError,) as error:  # noqa: B013
+        _start_cooloff(address)
+        # Callers expect transport failures as HTTPException, as mureq gave them.
+        raise HTTPException(str(error)) from error
+    except (ValueError,) as error:  # noqa: B013
+        msg = f"Receiver request failed: {error}"
+        raise HTTPException(msg) from error
+
+
+def _fetch_with_retry(url: str, address: str, *, auto_retry: bool) -> str:
+    """Retry one timeout after the cool-off, never back-to-back."""
+    try:
+        return _fetch_once(url, address)
+    except (TimeoutError,):  # noqa: B013
+        if not auto_retry:
+            raise
+    return _fetch_once(url, address)
 
 
 def station_get(
     url: str,
     *,
     auto_retry: bool = False,
-    timeout: float | None = None,
     verify_identity: IdentityVerifier | None = None,
     priority: RequestPriority = "normal",
 ) -> str:
@@ -122,14 +187,7 @@ def station_get(
         msg = f"Invalid receiver URL: {error}"
         raise HTTPException(msg) from error
     with request_lock.request(priority):
-        try:
-            if timeout is None:
-                body = mureq.get(url, auto_retry=auto_retry)
-            else:
-                body = mureq.get(url, auto_retry=auto_retry, timeout=timeout)
-        except (ValueError,) as error:  # noqa: B013
-            msg = f"Receiver request failed: {error}"
-            raise HTTPException(msg) from error
+        body = _fetch_with_retry(url, request_lock.address, auto_retry=auto_retry)
         if verify_identity is not None:
             verify_identity(url)
         return body

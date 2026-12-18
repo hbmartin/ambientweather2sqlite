@@ -56,6 +56,10 @@ _SUPPORTED_URLS = (
 _PAGE = '<input name="outTemp" disabled value="72.5">'
 
 
+def _invalid_utf8() -> UnicodeDecodeError:
+    return UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+
+
 def _write_config(directory: str, url: str, extra: str = "") -> Path:
     path = Path(directory) / "config.toml"
     path.write_text(
@@ -125,7 +129,7 @@ class TestReceiverConfiguration(TestCase):
                     patch("ambientweather2sqlite.cli.commands.start_daemon") as daemon,
                     patch("ambientweather2sqlite.station_http._receiver_lock") as lock,
                     patch("socket.getaddrinfo") as dns,
-                    patch("ambientweather2sqlite.mureq.get") as get,
+                    patch("ambientweather2sqlite.station_http.fetch_page") as get,
                     patch("ambientweather2sqlite.mureq.post") as post,
                     self.assertRaises(SystemExit) as exit_code,
                 ):
@@ -145,7 +149,7 @@ class TestReceiverConfiguration(TestCase):
                 with (
                     patch("ambientweather2sqlite.station_http._receiver_lock") as lock,
                     patch("socket.getaddrinfo") as dns,
-                    patch("ambientweather2sqlite.mureq.get") as get,
+                    patch("ambientweather2sqlite.station_http.fetch_page") as get,
                 ):
                     config = load_config(path)
                     self.assertEqual(config.live_data_url, url)
@@ -175,7 +179,7 @@ class TestReceiverConfiguration(TestCase):
                     patch("ambientweather2sqlite.cli.commands.start_daemon") as daemon,
                     patch("ambientweather2sqlite.station_http._receiver_lock") as lock,
                     patch("socket.getaddrinfo") as dns,
-                    patch("ambientweather2sqlite.mureq.get") as get,
+                    patch("ambientweather2sqlite.station_http.fetch_page") as get,
                     patch("ambientweather2sqlite.mureq.post") as post,
                     self.assertRaises(SystemExit) as exit_code,
                 ):
@@ -210,10 +214,10 @@ class TestReceiverResponseErrors(TestCase):
         for url in _SUPPORTED_URLS:
             with self.subTest(url=url):
                 with patch(
-                    "ambientweather2sqlite.mureq.get", return_value=_PAGE
+                    "ambientweather2sqlite.station_http.fetch_page", return_value=_PAGE
                 ) as get:
-                    self.assertEqual(station_get(url, timeout=1.5), _PAGE)
-                get.assert_called_once_with(url, auto_retry=False, timeout=1.5)
+                    self.assertEqual(station_get(url), _PAGE)
+                get.assert_called_once_with(url)
 
     def test_malformed_webhook_does_not_stop_retries_or_committed_recovery(
         self,
@@ -225,7 +229,7 @@ class TestReceiverResponseErrors(TestCase):
         with (
             patch("builtins.print"),
             patch(
-                "ambientweather2sqlite.mureq.get",
+                "ambientweather2sqlite.station_http.fetch_page",
                 side_effect=[TimeoutError(), TimeoutError(), _PAGE],
             ),
             patch("ambientweather2sqlite.mureq.post") as post,
@@ -262,12 +266,12 @@ class TestReceiverResponseErrors(TestCase):
             with self.subTest(url=url):
                 with (
                     patch("socket.getaddrinfo") as dns,
-                    patch("ambientweather2sqlite.mureq.get") as get,
+                    patch("ambientweather2sqlite.station_http.fetch_page") as get,
                     self.assertRaisesRegex(
                         HTTPException, "Invalid receiver URL"
                     ) as raised,
                 ):
-                    station_get(url, auto_retry=True, timeout=1.5)
+                    station_get(url, auto_retry=True)
                 self.assertIsInstance(raised.exception.__cause__, ValueError)
                 dns.assert_not_called()
                 get.assert_not_called()
@@ -276,7 +280,7 @@ class TestReceiverResponseErrors(TestCase):
         url = "http://station.local/livedata.htm"
         logger = Mock()
         with patch(
-            "ambientweather2sqlite.mureq.request", return_value=Mock(body=b"\xff")
+            "ambientweather2sqlite.station_http.fetch_page", side_effect=_invalid_utf8()
         ):
             with self.assertRaisesRegex(
                 HTTPException, "Receiver request failed"
@@ -299,12 +303,8 @@ class TestReceiverResponseErrors(TestCase):
         with (
             patch("builtins.print"),
             patch(
-                "ambientweather2sqlite.mureq.request",
-                side_effect=[
-                    Mock(body=b"\xff"),
-                    Mock(body=b"\xff"),
-                    Mock(body=_PAGE.encode()),
-                ],
+                "ambientweather2sqlite.station_http.fetch_page",
+                side_effect=[_invalid_utf8(), _invalid_utf8(), _PAGE],
             ),
             patch(
                 "ambientweather2sqlite.daemon.insert_observation", return_value=[]

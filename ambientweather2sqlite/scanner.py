@@ -230,7 +230,7 @@ def probe_weather_station(
     """
     url = f"http://{ip}/livedata.htm"
     try:
-        body = station_get(url, timeout=3, priority=priority)
+        body = station_get(url, priority=priority)
         if _is_station_page(body, url):
             return url
     except (TimeoutError, HTTPException, OSError):

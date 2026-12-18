@@ -70,7 +70,7 @@ class TestCollectionMonitor(TestCase):
         self,
     ) -> None:
         self._insert(-600)
-        with patch("ambientweather2sqlite.mureq.get") as request:
+        with patch("ambientweather2sqlite.station_http.fetch_page") as request:
             self._check(0)
             self._check(60)
         request.assert_not_called()
@@ -254,7 +254,7 @@ class TestCollectionMonitor(TestCase):
             for minute in ("09:01", "09:01", "09:02", "09:03")
         ]
         with (
-            patch("ambientweather2sqlite.station_http.mureq.get", side_effect=pages),
+            patch("ambientweather2sqlite.station_http.fetch_page", side_effect=pages),
             patch("ambientweather2sqlite.daemon._refresh_metadata"),
             patch(
                 "ambientweather2sqlite.daemon.wait_for_next_update", side_effect=wait
@@ -317,7 +317,7 @@ class TestSerializedStationRequests(TestCase):
             return probe_weather_station("127.0.0.1")
 
         with (
-            patch("ambientweather2sqlite.mureq.get", side_effect=request),
+            patch("ambientweather2sqlite.station_http.fetch_page", side_effect=request),
             patch(
                 "builtins.print",
             ),

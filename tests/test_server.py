@@ -218,12 +218,12 @@ class TestServer(TestCase):
         self.server.update_live_data_url(new_url)
 
         with patch(
-            "ambientweather2sqlite.station_http.mureq.get",
+            "ambientweather2sqlite.station_http.fetch_page",
             return_value="<html />",
         ) as mock_get:
             self._get_json("/")
 
-        mock_get.assert_called_once_with(new_url, auto_retry=True)
+        mock_get.assert_called_once_with(new_url)
 
     def test_live_data_endpoint_returns_error_for_unreachable_url(self):
         status, body = self._get_error_json("/")

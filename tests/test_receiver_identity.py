@@ -216,7 +216,7 @@ class TestReceiverCollection(TestCase):
         tracker = self._tracker()
         with (
             patch(
-                "ambientweather2sqlite.station_http.mureq.get",
+                "ambientweather2sqlite.station_http.fetch_page",
                 side_effect=[TimeoutError, _PAGE],
             ),
             patch(
@@ -285,7 +285,7 @@ class TestReceiverCollection(TestCase):
         )
         self.mac.return_value = _MAC_B
         with (
-            patch("ambientweather2sqlite.station_http.mureq.get", return_value=_PAGE),
+            patch("ambientweather2sqlite.station_http.fetch_page", return_value=_PAGE),
             patch(
                 "ambientweather2sqlite.rediscovery.find_station_by_mac",
                 return_value=None,
@@ -333,7 +333,7 @@ class TestReceiverCollection(TestCase):
         self.mac.side_effect = [_MAC_A, _MAC_B]
         with (
             patch(
-                "ambientweather2sqlite.station_http.mureq.get",
+                "ambientweather2sqlite.station_http.fetch_page",
                 side_effect=[_LABELED_PAGE, "<html>units</html>"],
             ) as get,
             patch("builtins.print"),
@@ -351,7 +351,7 @@ class TestReceiverCollection(TestCase):
         tracker = self._tracker(_MAC_A)
         tracker.consecutive_failures = 1
         with (
-            patch("ambientweather2sqlite.station_http.mureq.get", return_value=_PAGE),
+            patch("ambientweather2sqlite.station_http.fetch_page", return_value=_PAGE),
             patch("ambientweather2sqlite.daemon._refresh_metadata", return_value=True),
             patch(
                 "ambientweather2sqlite.daemon.wait_for_next_update",
@@ -379,7 +379,7 @@ class TestReceiverCollection(TestCase):
         tracker = self._tracker()
         self.mac.return_value = _MAC_B
         with patch(
-            "ambientweather2sqlite.station_http.mureq.get", return_value=_LABELED_PAGE
+            "ambientweather2sqlite.station_http.fetch_page", return_value=_LABELED_PAGE
         ):
             self.assertEqual(
                 station_get(_A, verify_identity=tracker.verify_identity), _LABELED_PAGE
@@ -394,7 +394,7 @@ class TestReceiverCollection(TestCase):
         self.mac.return_value = _MAC_B
         with (
             patch(
-                "ambientweather2sqlite.station_http.mureq.get",
+                "ambientweather2sqlite.station_http.fetch_page",
                 return_value=_LABELED_PAGE,
             ),
             patch("ambientweather2sqlite.daemon._collect_forever") as collect,
@@ -432,7 +432,7 @@ class TestReceiverCollection(TestCase):
         units = {"outTemp": "old"}
         with (
             patch(
-                "ambientweather2sqlite.station_http.mureq.get",
+                "ambientweather2sqlite.station_http.fetch_page",
                 side_effect=[_PAGE, TimeoutError, _PAGE],
             ),
             patch(
@@ -500,7 +500,7 @@ class TestReceiverCollection(TestCase):
 
         with (
             patch(
-                "ambientweather2sqlite.station_http.mureq.get",
+                "ambientweather2sqlite.station_http.fetch_page",
                 side_effect=[_PAGE, TimeoutError] + [_PAGE] * 8,
             ),
             patch(
@@ -557,7 +557,7 @@ class TestReceiverCollection(TestCase):
 
         self.mac.side_effect = mac
         with (
-            patch("ambientweather2sqlite.station_http.mureq.get", side_effect=get),
+            patch("ambientweather2sqlite.station_http.fetch_page", side_effect=get),
             self.assertRaises(ReceiverIdentityMismatch) as error,
         ):
             station_get(_A, verify_identity=tracker.verify_identity)
@@ -629,7 +629,7 @@ class TestReceiverCommands(TestCase):
                     return_value=_MAC_B,
                 ),
                 patch(
-                    "ambientweather2sqlite.station_http.mureq.get",
+                    "ambientweather2sqlite.station_http.fetch_page",
                     return_value=_LABELED_PAGE,
                 ),
                 patch("builtins.print") as output,
@@ -690,7 +690,7 @@ class TestReceiverProxy(TestCase):
                 return _LABELED_PAGE
 
             with (
-                patch("ambientweather2sqlite.station_http.mureq.get", side_effect=get),
+                patch("ambientweather2sqlite.station_http.fetch_page", side_effect=get),
                 patch(
                     "ambientweather2sqlite.rediscovery.get_mac_address",
                     side_effect=lambda ip: _MAC_B if ip == "192.0.2.10" else _MAC_A,
