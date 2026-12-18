@@ -76,7 +76,7 @@ class TestPartialMetadata(TestCase):
         self, live: str = _LIVE, *, previous: MetadataSnapshot | None = None
     ) -> MetadataSnapshot:
         with patch(
-            "ambientweather2sqlite.station_http.mureq.get", side_effect=[live, _UNITS]
+            "ambientweather2sqlite.station_http.fetch_page", side_effect=[live, _UNITS]
         ):
             snapshot = fetch_metadata(
                 self.database,
@@ -97,7 +97,7 @@ class TestPartialMetadata(TestCase):
         mqtt = MqttConfig(host="broker", topic="weather", discovery=True)
         with (
             patch(
-                "ambientweather2sqlite.station_http.mureq.get",
+                "ambientweather2sqlite.station_http.fetch_page",
                 side_effect=[_LIVE, _UNITS],
             ) as get,
             patch("ambientweather2sqlite.daemon.publish_message") as publish,
@@ -166,7 +166,7 @@ class TestPartialMetadata(TestCase):
         labels: dict[str, str] = {}
         with (
             patch(
-                "ambientweather2sqlite.station_http.mureq.get", side_effect=get
+                "ambientweather2sqlite.station_http.fetch_page", side_effect=get
             ) as http,
             patch.object(
                 daemon,
@@ -208,7 +208,8 @@ class TestPartialMetadata(TestCase):
         )
         with (
             patch(
-                "ambientweather2sqlite.station_http.mureq.get", side_effect=TimeoutError
+                "ambientweather2sqlite.station_http.fetch_page",
+                side_effect=TimeoutError,
             ),
             patch(
                 "ambientweather2sqlite.rediscovery.find_station_by_mac",
@@ -236,7 +237,7 @@ class TestPartialMetadata(TestCase):
     def test_omitted_fields_preserve_values_and_unit_suffixes(self) -> None:
         first = self.fetch()
         with patch(
-            "ambientweather2sqlite.station_http.mureq.get",
+            "ambientweather2sqlite.station_http.fetch_page",
             side_effect=[
                 _LIVE.replace("Outdoor Temperature", "New Temperature"),
                 "<html/>",
@@ -264,7 +265,7 @@ class TestPartialMetadata(TestCase):
             with (
                 self.subTest(error=type(error).__name__),
                 patch(
-                    "ambientweather2sqlite.station_http.mureq.get",
+                    "ambientweather2sqlite.station_http.fetch_page",
                     # A timeout is retried once after the cool-off.
                     side_effect=[_LIVE.replace("Outdoor", "Wrong"), error, error],
                 ),
@@ -295,7 +296,7 @@ class TestPartialMetadata(TestCase):
         # inherit the label response's earlier identity.
         verifier = Mock(side_effect=[_MAC, _OTHER])
         with patch(
-            "ambientweather2sqlite.station_http.mureq.get", side_effect=[_LIVE, _UNITS]
+            "ambientweather2sqlite.station_http.fetch_page", side_effect=[_LIVE, _UNITS]
         ):
             result = fetch_metadata(self.database, _URL, verify_identity=verifier)
         assert result is not None
@@ -317,7 +318,7 @@ class TestPartialMetadata(TestCase):
         # SQLite still has the uncertain historic metadata; the collector's
         # next merge must use its filtered runtime snapshot instead.
         with patch(
-            "ambientweather2sqlite.station_http.mureq.get",
+            "ambientweather2sqlite.station_http.fetch_page",
             side_effect=[
                 '<input name="outTemp" disabled value="72.5">',
                 _UNITS,
@@ -360,7 +361,7 @@ class TestPartialMetadata(TestCase):
             with (
                 self.subTest(error=type(error).__name__),
                 patch(
-                    "ambientweather2sqlite.station_http.mureq.get", side_effect=error
+                    "ambientweather2sqlite.station_http.fetch_page", side_effect=error
                 ),
                 patch.object(daemon, "_collect_forever"),
                 patch("builtins.print") as output,
@@ -393,7 +394,7 @@ class TestPartialMetadata(TestCase):
             output = io.StringIO()
             with (
                 patch(
-                    "ambientweather2sqlite.station_http.mureq.get", return_value=_LIVE
+                    "ambientweather2sqlite.station_http.fetch_page", return_value=_LIVE
                 ),
                 redirect_stderr(output),
                 redirect_stdout(io.StringIO()),
@@ -468,7 +469,7 @@ class TestDiscoveryPriority(TestCase):
         gate.acquire()
         with (
             patch.object(gate._condition, "wait_for", side_effect=wait),
-            patch("ambientweather2sqlite.station_http.mureq.get", side_effect=get),
+            patch("ambientweather2sqlite.station_http.fetch_page", side_effect=get),
             patch(
                 "ambientweather2sqlite.rediscovery.scan_port80",
                 return_value=["192.0.2.10"],

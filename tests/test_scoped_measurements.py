@@ -175,7 +175,7 @@ class TestScopedMeasurements(TestCase):
             persist_sensor_metadata(database, labels, dict.fromkeys(labels, "ug/m3"))
             for _restart in range(2):
                 with patch(
-                    "ambientweather2sqlite.station_http.mureq.get",
+                    "ambientweather2sqlite.station_http.fetch_page",
                     side_effect=[live, settings],
                 ):
                     snapshot = fetch_metadata(
@@ -272,7 +272,7 @@ class TestScopedMeasurements(TestCase):
         )
         with tempfile.TemporaryDirectory() as directory:
             with patch(
-                "ambientweather2sqlite.station_http.mureq.get",
+                "ambientweather2sqlite.station_http.fetch_page",
                 side_effect=[html, settings],
             ):
                 snapshot = fetch_metadata(

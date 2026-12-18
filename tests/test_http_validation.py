@@ -16,7 +16,7 @@ from ambientweather2sqlite.http_validation import (
     parse_http_url,
     validate_port,
 )
-from ambientweather2sqlite.station_http import STATION_TIMEOUT_SECONDS, station_get
+from ambientweather2sqlite.station_http import station_get
 
 _MAX_TCP_PORT = 65535
 
@@ -37,7 +37,7 @@ class TestHttpValidation(TestCase):
                         parse_http_url(url)
                     self.assertEqual(str(raised.exception), diagnostic)
                     with (
-                        patch("ambientweather2sqlite.mureq.get") as get,
+                        patch("ambientweather2sqlite.station_http.fetch_page") as get,
                         patch("socket.getaddrinfo") as dns,
                         self.assertRaises(HTTPException) as request_error,
                     ):
@@ -95,7 +95,9 @@ class TestHttpValidation(TestCase):
         url = "HtTp://BÜCHER.local:8080/live?raw=1#top"
         with (
             patch("socket.getaddrinfo") as dns,
-            patch("ambientweather2sqlite.mureq.get", return_value="page") as get,
+            patch(
+                "ambientweather2sqlite.station_http.fetch_page", return_value="page"
+            ) as get,
             patch(
                 "ambientweather2sqlite.http_validation.urlsplit",
                 wraps=http_validation.urlsplit,
@@ -108,9 +110,7 @@ class TestHttpValidation(TestCase):
             self.assertEqual(station_get(url, auto_retry=True), "page")
         parse.assert_called_once_with(url)
         normalize.assert_called_once_with("bücher.local", bracketed=False)
-        get.assert_called_once_with(
-            url, timeout=STATION_TIMEOUT_SECONDS, headers={"Connection": "close"}
-        )
+        get.assert_called_once_with(url)
         dns.assert_not_called()
 
     def test_normalized_hosts_preserve_ipv6_scopes_and_idna_equivalence(self) -> None:
@@ -149,7 +149,7 @@ class TestHttpValidation(TestCase):
         with (
             patch("socket.getaddrinfo") as dns,
             patch("ambientweather2sqlite.station_http._receiver_lock") as lock,
-            patch("ambientweather2sqlite.mureq.get") as get,
+            patch("ambientweather2sqlite.station_http.fetch_page") as get,
         ):
             parts = parse_http_url(url)
         self.assertEqual(parts.geturl(), url)

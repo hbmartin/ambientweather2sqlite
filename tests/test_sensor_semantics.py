@@ -219,7 +219,7 @@ class TestSensorSemantics(TestCase):
             sidecar = metadata_path(database).read_bytes()
             for _restart in range(2):
                 with patch(
-                    "ambientweather2sqlite.station_http.mureq.get",
+                    "ambientweather2sqlite.station_http.fetch_page",
                     side_effect=[live, ""],
                 ):
                     snapshot = fetch_metadata(database, _URL)

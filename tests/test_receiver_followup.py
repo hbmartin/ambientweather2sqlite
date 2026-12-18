@@ -97,7 +97,7 @@ class TestIdentityGapFill(TestCase):
         self.mac.side_effect = [_OTHER, None, None, None]
         with (
             patch(
-                "ambientweather2sqlite.station_http.mureq.get",
+                "ambientweather2sqlite.station_http.fetch_page",
                 side_effect=[_LIVE, _LIVE, _LIVE, _SETTINGS],
             ),
             patch.object(daemon, "wait_for_next_update", side_effect=KeyboardInterrupt),
@@ -135,7 +135,7 @@ class TestIdentityGapFill(TestCase):
                 self.assertTrue(self.tracker.allows_database_seed())
                 self.mac.side_effect = [None] * mismatch_at + [_OTHER]
                 with patch(
-                    "ambientweather2sqlite.station_http.mureq.get",
+                    "ambientweather2sqlite.station_http.fetch_page",
                     side_effect=[_LIVE, _SETTINGS],
                 ):
                     self.assertFalse(self._refresh())
@@ -143,7 +143,7 @@ class TestIdentityGapFill(TestCase):
                 self.assertFalse(self.tracker.allows_database_seed())
                 self.mac.side_effect = None
                 with patch(
-                    "ambientweather2sqlite.station_http.mureq.get",
+                    "ambientweather2sqlite.station_http.fetch_page",
                     side_effect=[_LIVE, _SETTINGS],
                 ):
                     self.assertFalse(self._refresh())
@@ -156,7 +156,7 @@ class TestIdentityGapFill(TestCase):
         self._verify_match()
         self.assertTrue(self.tracker.allows_database_seed())
         with patch(
-            "ambientweather2sqlite.station_http.mureq.get",
+            "ambientweather2sqlite.station_http.fetch_page",
             side_effect=[_LIVE, _SETTINGS],
         ):
             self.assertTrue(self._refresh())
@@ -169,14 +169,14 @@ class TestIdentityGapFill(TestCase):
     ) -> None:
         self._conflict()
         with patch(
-            "ambientweather2sqlite.station_http.mureq.get",
+            "ambientweather2sqlite.station_http.fetch_page",
             side_effect=[_LIVE, _SETTINGS],
         ):
             self.assertFalse(self._refresh())
         self.assertTrue(self.state.database_seed_allowed)
         self._verify_match()
         with patch(
-            "ambientweather2sqlite.station_http.mureq.get",
+            "ambientweather2sqlite.station_http.fetch_page",
             side_effect=[_LIVE, _SETTINGS],
         ):
             self.assertTrue(self._refresh())
@@ -192,7 +192,7 @@ class TestIdentityGapFill(TestCase):
                 self.state.relocate(verified_mac=verified_mac)
                 self._verify_match()
                 with patch(
-                    "ambientweather2sqlite.station_http.mureq.get",
+                    "ambientweather2sqlite.station_http.fetch_page",
                     side_effect=[_LIVE, _SETTINGS],
                 ):
                     self.assertTrue(self._refresh())
@@ -201,13 +201,13 @@ class TestIdentityGapFill(TestCase):
 
     def test_timeout_keeps_database_seed_window_open(self) -> None:
         with patch(
-            "ambientweather2sqlite.station_http.mureq.get", side_effect=TimeoutError
+            "ambientweather2sqlite.station_http.fetch_page", side_effect=TimeoutError
         ):
             self.assertFalse(self._refresh())
         self.assertTrue(self.state.database_seed_allowed)
         self.assertTrue(self.tracker.allows_database_seed())
         with patch(
-            "ambientweather2sqlite.station_http.mureq.get",
+            "ambientweather2sqlite.station_http.fetch_page",
             side_effect=[_LIVE, _SETTINGS],
         ):
             self.assertTrue(self._refresh())
@@ -245,7 +245,7 @@ class TestIdentityGapFill(TestCase):
 
             with (
                 patch(
-                    "ambientweather2sqlite.station_http.mureq.get",
+                    "ambientweather2sqlite.station_http.fetch_page",
                     return_value=_LIVE,
                 ),
                 patch(
@@ -274,7 +274,7 @@ class TestDiscoveryFollowup(TestCase):
         with tempfile.TemporaryDirectory() as directory:
             database = str(Path(directory) / "station.db")
             with patch(
-                "ambientweather2sqlite.station_http.mureq.get",
+                "ambientweather2sqlite.station_http.fetch_page",
                 side_effect=[
                     (fixtures / "livedata_ws2000_pm25.htm").read_text(),
                     (fixtures / "station_settings.htm").read_text(),

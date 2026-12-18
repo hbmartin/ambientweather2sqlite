@@ -231,7 +231,7 @@ class TestConcentrationRecovery(TestCase):
         live = "".join(f'<input name="{name}" disabled value="1">' for name in current)
         for _restart in range(2):
             with patch(
-                "ambientweather2sqlite.station_http.mureq.get",
+                "ambientweather2sqlite.station_http.fetch_page",
                 side_effect=[live, "<html></html>"],
             ):
                 snapshot = fetch_metadata(self.database, _URL)
@@ -262,7 +262,7 @@ class TestConcentrationRecovery(TestCase):
                 "ambientweather2sqlite.rediscovery.get_mac_address", return_value=None
             ),
             patch(
-                "ambientweather2sqlite.station_http.mureq.get",
+                "ambientweather2sqlite.station_http.fetch_page",
                 side_effect=[live, "", live, live, ""],
             ),
             patch(

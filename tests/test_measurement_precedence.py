@@ -165,7 +165,7 @@ class TestMeasurementPrecedence(TestCase):
             database = str(Path(directory) / "station.db")
             persist_sensor_metadata(database, labels, stale)
             with patch(
-                "ambientweather2sqlite.station_http.mureq.get",
+                "ambientweather2sqlite.station_http.fetch_page",
                 side_effect=[live, settings],
             ):
                 snapshot = fetch_metadata(
@@ -195,7 +195,7 @@ class TestMeasurementPrecedence(TestCase):
         settings = (fixtures / "station_settings.htm").read_text()
         with tempfile.TemporaryDirectory() as directory:
             with patch(
-                "ambientweather2sqlite.station_http.mureq.get",
+                "ambientweather2sqlite.station_http.fetch_page",
                 side_effect=[live, settings],
             ):
                 snapshot = fetch_metadata(str(Path(directory) / "station.db"), _URL)

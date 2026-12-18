@@ -569,7 +569,7 @@ class TestDecoratedMeasurements(TestCase):
             persist_sensor_metadata(database, labels | {"retired": "Retired"}, saved)
             for _restart in range(2):
                 with patch(
-                    "ambientweather2sqlite.station_http.mureq.get",
+                    "ambientweather2sqlite.station_http.fetch_page",
                     side_effect=[live, settings],
                 ):
                     snapshot = fetch_metadata(

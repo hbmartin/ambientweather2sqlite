@@ -35,7 +35,6 @@ from ambientweather2sqlite.database import (
 from ambientweather2sqlite.models import AlertConfig, Observation, RecoveryConfig
 from ambientweather2sqlite.recovery import CollectionMonitor
 from ambientweather2sqlite.station_http import (
-    STATION_TIMEOUT_SECONDS,
     _receiver_lock,
     station_get,
 )
@@ -92,7 +91,7 @@ class TestHostLocks(TestCase):
                     raise AssertionError("Receiver was never released")
             else:
                 second_entered.set()
-            return Mock(body=_PAGE.encode())
+            return _PAGE
 
         def second_request() -> str:
             second_started.set()
@@ -100,7 +99,9 @@ class TestHostLocks(TestCase):
 
         with (
             patch("socket.getaddrinfo", side_effect=socket.gaierror) as dns,
-            patch("ambientweather2sqlite.mureq.request", side_effect=request) as get,
+            patch(
+                "ambientweather2sqlite.station_http.fetch_page", side_effect=request
+            ) as get,
             ThreadPoolExecutor(max_workers=2) as executor,
         ):
             first = executor.submit(station_get, first_url, auto_retry=True)
@@ -117,23 +118,21 @@ class TestHostLocks(TestCase):
             self.assertEqual(first.result(timeout=2), _PAGE)
             self.assertEqual(second.result(timeout=2), _PAGE)
             self.assertEqual(
-                [call.kwargs["url"] for call in get.call_args_list],
+                [call.args[0] for call in get.call_args_list],
                 [first_url, first_url, second_url],
             )
             dns.assert_not_called()
 
     def test_valid_request_arguments_and_transport_errors_are_preserved(self) -> None:
         url = "https://Observer.LOCAL:8443/livedata.htm?raw=1"
-        with patch("ambientweather2sqlite.mureq.get", return_value=_PAGE) as get:
+        with patch(
+            "ambientweather2sqlite.station_http.fetch_page", return_value=_PAGE
+        ) as get:
             self.assertEqual(station_get(url), _PAGE)
-            get.assert_called_once_with(
-                url, timeout=STATION_TIMEOUT_SECONDS, headers={"Connection": "close"}
-            )
+            get.assert_called_once_with(url)
             get.reset_mock()
             self.assertEqual(station_get(url, auto_retry=True), _PAGE)
-            get.assert_called_once_with(
-                url, timeout=STATION_TIMEOUT_SECONDS, headers={"Connection": "close"}
-            )
+            get.assert_called_once_with(url)
         for error in (
             TimeoutError("timeout"),
             OSError("network"),
@@ -141,10 +140,11 @@ class TestHostLocks(TestCase):
             ValueError("bad URL"),
         ):
             with self.subTest(error=type(error).__name__):
-                with patch("ambientweather2sqlite.mureq.get", side_effect=error):
-                    expected = (
-                        HTTPException if isinstance(error, ValueError) else type(error)
-                    )
+                with patch(
+                    "ambientweather2sqlite.station_http.fetch_page", side_effect=error
+                ):
+                    preserved = isinstance(error, (TimeoutError, HTTPException))
+                    expected = type(error) if preserved else HTTPException
                     with self.assertRaises(expected) as raised:
                         station_get(url)
                 if isinstance(error, ValueError):
@@ -152,8 +152,10 @@ class TestHostLocks(TestCase):
                     self.assertTrue(
                         str(raised.exception).startswith("Receiver request failed:")
                     )
-                else:
+                elif preserved:
                     self.assertIs(raised.exception, error)
+                else:
+                    self.assertIs(raised.exception.__cause__, error)
 
     def test_invalid_hostnames_and_url_parts_are_fetch_errors(self) -> None:
         for url in (
@@ -166,7 +168,7 @@ class TestHostLocks(TestCase):
         ):
             with self.subTest(url=repr(url)):
                 logger = Mock()
-                with patch("ambientweather2sqlite.mureq.get") as get:
+                with patch("ambientweather2sqlite.station_http.fetch_page") as get:
                     with self.assertRaisesRegex(HTTPException, "Invalid receiver URL"):
                         station_get(url)
                     with patch("builtins.print"):
@@ -308,7 +310,9 @@ class TestPendingOutageCounts(TestCase):
 
             with (
                 patch("builtins.print"),
-                patch("ambientweather2sqlite.mureq.get", side_effect=pages),
+                patch(
+                    "ambientweather2sqlite.station_http.fetch_page", side_effect=pages
+                ),
                 patch(
                     "ambientweather2sqlite.daemon.insert_observation", side_effect=store
                 ),

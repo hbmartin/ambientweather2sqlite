@@ -97,7 +97,7 @@ class TestMetadataTrust(TestCase):
 
     def _fetch(self, live: str = _LIVE) -> MetadataSnapshot | None:
         with patch(
-            "ambientweather2sqlite.station_http.mureq.get",
+            "ambientweather2sqlite.station_http.fetch_page",
             side_effect=[live, _SETTINGS],
         ):
             return fetch_metadata(
@@ -150,7 +150,7 @@ class TestMetadataTrust(TestCase):
                 self._verify(_OTHER)
                 with (
                     patch(
-                        "ambientweather2sqlite.station_http.mureq.get",
+                        "ambientweather2sqlite.station_http.fetch_page",
                         side_effect=[_LABELED, _SETTINGS],
                     ),
                     patch.object(daemon, "publish_message") as discovery,
@@ -198,7 +198,7 @@ class TestMetadataTrust(TestCase):
         self._verify(_OTHER)
         with (
             patch(
-                "ambientweather2sqlite.station_http.mureq.get",
+                "ambientweather2sqlite.station_http.fetch_page",
                 side_effect=[_LABELED, _SETTINGS, _LABELED, _SETTINGS],
             ) as get,
             patch.object(daemon, "publish_message") as discovery,
@@ -285,7 +285,7 @@ class TestMetadataTrust(TestCase):
             ]
         )
         with patch(
-            "ambientweather2sqlite.station_http.mureq.get",
+            "ambientweather2sqlite.station_http.fetch_page",
             side_effect=[_LABELED, _SETTINGS],
         ):
             result = fetch_metadata(self.database, _URL, identity_state=reader)
@@ -294,7 +294,7 @@ class TestMetadataTrust(TestCase):
 
     def test_legacy_seed_callback_only_adds_a_read_restriction(self) -> None:
         with patch(
-            "ambientweather2sqlite.station_http.mureq.get",
+            "ambientweather2sqlite.station_http.fetch_page",
             side_effect=[_LIVE, _SETTINGS],
         ):
             snapshot = fetch_metadata(
@@ -305,7 +305,7 @@ class TestMetadataTrust(TestCase):
         self.assertEqual(snapshot.display_labels(), {"outHumi": "outHumi"})
         self._verify(_OTHER)
         with patch(
-            "ambientweather2sqlite.station_http.mureq.get",
+            "ambientweather2sqlite.station_http.fetch_page",
             side_effect=[_LABELED, _SETTINGS],
         ):
             rejected = fetch_metadata(
@@ -327,7 +327,7 @@ class TestMeasurementMetadata(TestCase):
         with tempfile.TemporaryDirectory() as directory:
             database = str(Path(directory) / "station.db")
             with patch(
-                "ambientweather2sqlite.station_http.mureq.get",
+                "ambientweather2sqlite.station_http.fetch_page",
                 side_effect=[live, (fixtures / "station_settings.htm").read_text()],
             ):
                 snapshot = fetch_metadata(database, _URL)
@@ -406,7 +406,7 @@ class TestMeasurementMetadata(TestCase):
             persist_sensor_metadata(database, labels, units)
             before = query_sensor_metadata(database)
             with patch(
-                "ambientweather2sqlite.station_http.mureq.get",
+                "ambientweather2sqlite.station_http.fetch_page",
                 side_effect=[live, _SETTINGS],
             ):
                 snapshot = fetch_metadata(database, _URL)
@@ -477,7 +477,7 @@ class TestMeasurementMetadata(TestCase):
         with tempfile.TemporaryDirectory() as directory:
             database = str(Path(directory) / "station.db")
             with patch(
-                "ambientweather2sqlite.station_http.mureq.get",
+                "ambientweather2sqlite.station_http.fetch_page",
                 side_effect=[live, settings],
             ):
                 snapshot = fetch_metadata(database, _URL)

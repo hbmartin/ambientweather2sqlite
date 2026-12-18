@@ -671,7 +671,7 @@ class TestConfiguration(TestCase):
                     ) as prompt,
                     patch("socket.getaddrinfo") as dns,
                     patch("ambientweather2sqlite.station_http._receiver_lock") as lock,
-                    patch("ambientweather2sqlite.mureq.get") as get,
+                    patch("ambientweather2sqlite.station_http.fetch_page") as get,
                     patch("ambientweather2sqlite.mureq.post") as post,
                 ):
                     created = configuration.create_config_file(output_path)
@@ -717,7 +717,7 @@ class TestConfiguration(TestCase):
                     patch("builtins.print") as output,
                     patch("socket.getaddrinfo") as dns,
                     patch("ambientweather2sqlite.station_http._receiver_lock") as lock,
-                    patch("ambientweather2sqlite.mureq.get") as get,
+                    patch("ambientweather2sqlite.station_http.fetch_page") as get,
                     patch("ambientweather2sqlite.mureq.post") as post,
                 ):
                     created = configuration.create_config_file(output_path)

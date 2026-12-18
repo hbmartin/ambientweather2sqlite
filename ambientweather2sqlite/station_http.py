@@ -1,8 +1,8 @@
 """Serialize receiver requests, admitting waiting collectors before API traffic.
 
 The receiver's embedded web server is fragile, so every request to it is
-polite: one request per host at a time, a generous timeout, a fresh
-``Connection: close`` connection per attempt, and a cool-off after any
+polite: one request per host at a time, a fresh ``Connection: close``
+connection per attempt that always ends within 10 s, and a cool-off after any
 transport failure before the next request to that host.
 """
 
@@ -16,7 +16,8 @@ from threading import Condition, Lock
 from typing import TYPE_CHECKING, Final, Literal, Self
 from weakref import WeakValueDictionary
 
-from . import mureq
+from ambientweather2sqlite.receiver_fetch import fetch_page
+
 from .http_validation import normalized_http_host
 
 if TYPE_CHECKING:
@@ -27,13 +28,9 @@ if TYPE_CHECKING:
 
 type RequestPriority = Literal["collector", "normal"]
 
-# Give a busy receiver this long to answer before abandoning the request.
-STATION_TIMEOUT_SECONDS: Final = 15.0
 # After a transport failure, leave the receiver alone this long before any
 # caller sends it another request, including an automatic retry.
 FAILURE_COOLOFF_SECONDS: Final = 10.0
-# Ask the receiver to close its socket as soon as it has answered.
-_REQUEST_HEADERS: Final = {"Connection": "close"}
 
 
 class _ReceiverGate:
@@ -153,12 +150,14 @@ def _fetch_once(url: str, address: str) -> str:
     """Send one request on a fresh connection; a transport failure starts a cool-off."""
     _wait_for_cooloff(address)
     try:
-        return mureq.get(
-            url, timeout=STATION_TIMEOUT_SECONDS, headers=dict(_REQUEST_HEADERS)
-        )
-    except (TimeoutError, HTTPException, OSError):
+        return fetch_page(url)
+    except (TimeoutError, HTTPException):
         _start_cooloff(address)
         raise
+    except (OSError,) as error:  # noqa: B013
+        _start_cooloff(address)
+        # Callers expect transport failures as HTTPException, as mureq gave them.
+        raise HTTPException(str(error)) from error
     except (ValueError,) as error:  # noqa: B013
         msg = f"Receiver request failed: {error}"
         raise HTTPException(msg) from error

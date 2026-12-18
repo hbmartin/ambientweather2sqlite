@@ -317,7 +317,7 @@ class TestReachabilityTransitions(TestCase):
             _PAGE,
         ]
         with (
-            patch("ambientweather2sqlite.station_http.mureq.get", side_effect=pages),
+            patch("ambientweather2sqlite.station_http.fetch_page", side_effect=pages),
             patch("ambientweather2sqlite.daemon._refresh_metadata"),
             patch(
                 "ambientweather2sqlite.daemon.wait_for_next_update",
@@ -359,7 +359,7 @@ class TestReachabilityTransitions(TestCase):
             self.database, RecoveryConfig(), self.logger, Mock(), started_at=_NOW
         )
         with (
-            patch("ambientweather2sqlite.station_http.mureq.get", return_value=_PAGE),
+            patch("ambientweather2sqlite.station_http.fetch_page", return_value=_PAGE),
             patch(
                 "ambientweather2sqlite.daemon.insert_observation",
                 side_effect=sqlite3.OperationalError("locked"),
@@ -401,7 +401,7 @@ class TestReachabilityTransitions(TestCase):
 
         with (
             patch(
-                "ambientweather2sqlite.station_http.mureq.get",
+                "ambientweather2sqlite.station_http.fetch_page",
                 side_effect=[_PAGE, _PAGE, _PAGE.replace("72.5", "73.5")],
             ),
             patch("ambientweather2sqlite.daemon._refresh_metadata"),
@@ -445,7 +445,7 @@ class TestReachabilityTransitions(TestCase):
 
     def test_failed_store_does_not_clear_previous_terminal_frame_twice(self) -> None:
         with (
-            patch("ambientweather2sqlite.station_http.mureq.get", return_value=_PAGE),
+            patch("ambientweather2sqlite.station_http.fetch_page", return_value=_PAGE),
             patch(
                 "ambientweather2sqlite.daemon._store_observation",
                 side_effect=[
@@ -621,7 +621,7 @@ class TestReceiverConcurrency(TestCase):
             return _PAGE
 
         with (
-            patch("ambientweather2sqlite.station_http.mureq.get", side_effect=get),
+            patch("ambientweather2sqlite.station_http.fetch_page", side_effect=get),
             ThreadPoolExecutor(max_workers=1) as executor,
         ):
             with _receiver_lock(_STATION_URL):
@@ -648,16 +648,14 @@ class TestReceiverConcurrency(TestCase):
                         raise TimeoutError
                 case _:
                     entered.set()
-            return Mock(body=b"page")
+            return "page"
 
         def second() -> str:
             second_started.set()
             return station_get(_STATION_URL)
 
         with (
-            patch(
-                "ambientweather2sqlite.station_http.mureq.request", side_effect=request
-            ),
+            patch("ambientweather2sqlite.station_http.fetch_page", side_effect=request),
             ThreadPoolExecutor(max_workers=2) as executor,
         ):
             first = executor.submit(station_get, _STATION_URL, auto_retry=True)
@@ -698,7 +696,7 @@ class TestReceiverConcurrency(TestCase):
 
         with (
             patch("ambientweather2sqlite.server.station_get", side_effect=live_get),
-            patch("ambientweather2sqlite.station_http.mureq.get", return_value=_PAGE),
+            patch("ambientweather2sqlite.station_http.fetch_page", return_value=_PAGE),
             ThreadPoolExecutor(max_workers=1) as executor,
         ):
             for trial in range(3):

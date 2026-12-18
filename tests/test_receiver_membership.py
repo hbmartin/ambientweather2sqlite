@@ -71,7 +71,7 @@ class TestReceiverMembership(TestCase):
         )
         with (
             patch(
-                "ambientweather2sqlite.station_http.mureq.get",
+                "ambientweather2sqlite.station_http.fetch_page",
                 side_effect=[_LIVE, _UNITS],
             ),
             patch.object(daemon, "_collect_forever") as collect,
@@ -113,7 +113,7 @@ class TestReceiverMembership(TestCase):
             return _UNITS if url.endswith("station.htm") else _LABELED
 
         with (
-            patch("ambientweather2sqlite.station_http.mureq.get", side_effect=get),
+            patch("ambientweather2sqlite.station_http.fetch_page", side_effect=get),
             patch(
                 "ambientweather2sqlite.rediscovery.find_station_by_mac",
                 return_value=(_B, None),
@@ -165,7 +165,7 @@ class TestReceiverMembership(TestCase):
             return _UNITS if url.endswith("station.htm") else _LIVE
 
         with (
-            patch("ambientweather2sqlite.station_http.mureq.get", side_effect=get),
+            patch("ambientweather2sqlite.station_http.fetch_page", side_effect=get),
             patch.object(daemon, "wait_for_next_update", side_effect=KeyboardInterrupt),
             patch.object(daemon, "_emit_observation", return_value=0) as emit,
             patch("builtins.print"),
@@ -192,7 +192,8 @@ class TestReceiverMembership(TestCase):
         state = MetadataRefreshState(labels, units)
         for _ in range(2):
             with patch(
-                "ambientweather2sqlite.station_http.mureq.get", side_effect=TimeoutError
+                "ambientweather2sqlite.station_http.fetch_page",
+                side_effect=TimeoutError,
             ):
                 self.assertFalse(
                     daemon._refresh_metadata(
@@ -208,7 +209,7 @@ class TestReceiverMembership(TestCase):
         self.assertTrue(state.database_seed_allowed)
         for _ in range(2):
             with patch(
-                "ambientweather2sqlite.station_http.mureq.get",
+                "ambientweather2sqlite.station_http.fetch_page",
                 side_effect=[_LIVE, _UNITS],
             ):
                 self.assertTrue(
@@ -238,7 +239,7 @@ class TestReceiverMembership(TestCase):
                 state = MetadataRefreshState(labels, {})
                 state.relocate(verified_mac=matched)
                 with patch(
-                    "ambientweather2sqlite.station_http.mureq.get",
+                    "ambientweather2sqlite.station_http.fetch_page",
                     side_effect=[_LIVE, _UNITS],
                 ):
                     self.assertTrue(
@@ -350,7 +351,7 @@ class TestContextualDiagnostics(TestCase):
                     return_value=_OTHER,
                 ),
                 patch(
-                    "ambientweather2sqlite.station_http.mureq.get",
+                    "ambientweather2sqlite.station_http.fetch_page",
                     return_value=_LABELED,
                 ),
                 redirect_stderr(stderr),

@@ -682,14 +682,17 @@ conservatively:
   station (collection, metadata, rediscovery probes, and the `GET /` live proxy)
   waits its turn behind a per-host gate, and each request is sent with
   `Connection: close` so the module can free its socket as soon as it answers.
-- **Patient timeout.** Each request waits 15 seconds for the module to answer before
-  giving up, including discovery probes during `aw2sqlite config` and DHCP rediscovery
-  (a device on port 80 that never answers adds up to 15 seconds to a scan).
+- **Every request ends within 10 seconds.** The module reboots itself if its first
+  Live Data response after a boot stays unfinished for 15 seconds and a Live Data
+  connection then ends, so aw2sqlite always closes its connection well before that:
+  it allows 3 seconds to connect, at most 3 seconds of silence between reads, and
+  10 seconds for the whole page. Discovery probes during `aw2sqlite config` and DHCP
+  rediscovery use the same limits.
 - **No back-to-back retries.** After a timeout or connection failure, nothing in the
   process contacts that host again for 10 seconds. Requests that retry automatically
   (`GET /` and metadata refreshes) retry a timeout once, after that cool-off and on a
   new connection; once it has its turn, a live API request can therefore take up to
-  about 40 seconds. The collection loop itself does not retry: it waits a full
+  about 30 seconds. The collection loop itself does not retry: it waits a full
   polling interval.
 
 aw2sqlite can't see other clients of the module, so two things are up to you:
@@ -796,7 +799,7 @@ Receiver fetches, retries, and identity verification share a per-host gate.
 Waiting collector requests, including metadata refreshes and rediscovery probes, take priority
 over queued live API requests; each priority class is served in arrival order.
 An API request already in progress is not interrupted, so its HTTP timeout/retry
-(up to about 40 seconds; see
+(up to about 30 seconds; see
 [being gentle with the station module](#being-gentle-with-the-station-module))
 and verification time can still delay collection. The API continues to fetch a
 fresh response for every request without a response cache or shared fetch.

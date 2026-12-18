@@ -96,7 +96,7 @@ class TestReceiverPriority(TestCase):
 
         with (
             patch.object(gate._condition, "wait_for", side_effect=wait),
-            patch("ambientweather2sqlite.station_http.mureq.get", side_effect=get),
+            patch("ambientweather2sqlite.station_http.fetch_page", side_effect=get),
             ThreadPoolExecutor(max_workers=5) as pool,
         ):
             futures = [pool.submit(request, "active", "normal")]
@@ -245,7 +245,7 @@ class TestMetadataCoordination(TestCase):
         create_database_if_not_exists(database)
         persist_sensor_metadata(database, {"outTemp": "Old"}, {"outTemp": "fahrenheit"})
         with patch(
-            "ambientweather2sqlite.station_http.mureq.get",
+            "ambientweather2sqlite.station_http.fetch_page",
             side_effect=[_OTHER_PAGE, "<html/>"],
         ):
             labels, units = create_metadata(
@@ -303,7 +303,7 @@ class TestReadOnlyIdentity(TestCase):
                     return_value=_OTHER_MAC,
                 ),
                 patch(
-                    "ambientweather2sqlite.station_http.mureq.get", return_value=_PAGE
+                    "ambientweather2sqlite.station_http.fetch_page", return_value=_PAGE
                 ),
                 patch.object(logger, "warning") as warning,
                 patch(
@@ -357,7 +357,7 @@ class TestReadOnlyIdentity(TestCase):
         output, error = io.StringIO(), io.StringIO()
         with (
             patch(
-                "ambientweather2sqlite.station_http.mureq.get",
+                "ambientweather2sqlite.station_http.fetch_page",
                 side_effect=TimeoutError("receiver offline"),
             ),
             redirect_stdout(output),

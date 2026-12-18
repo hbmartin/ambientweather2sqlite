@@ -23,11 +23,11 @@ Concurrent live requests wait for the host gate and each fetch a fresh page.
 There is no response cache, admission limit, shared-fetch response, or separate
 queue timeout. Waiting collector requests, metadata refreshes, and rediscovery probes pass
 queued API requests; an API request already in progress remains non-preemptible.
-Each receiver request waits up to 15 seconds for an answer and is sent with
-`Connection: close`. After a timeout or connection failure, no request reaches
-that host for a 10-second cool-off; `GET /` retries a timeout once, after the
-cool-off and on a new connection, so an active request can hold the gate for
-about 40 seconds. That time, plus the shared one-second ARP command budget, can
+Each receiver request is sent with `Connection: close` and ends within 10
+seconds (3 seconds to connect, at most 3 seconds between reads). After a timeout
+or connection failure, no request reaches that host for a 10-second cool-off;
+`GET /` retries a timeout once, after the cool-off and on a new connection, so an
+active request can hold the gate for about 30 seconds. That time, plus the shared one-second ARP command budget, can
 delay a waiting collector. See
 [being gentle with the station module](https://github.com/hbmartin/ambientweather2sqlite#being-gentle-with-the-station-module).
 Identity verification runs before the response body is released to consumers.
