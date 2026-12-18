@@ -100,6 +100,35 @@ def _trickle(connection: socket.socket, finished: threading.Event) -> None:
             return
 
 
+class _CloseWatch:
+    """Send a script, then time how long the client takes to close its end.
+
+    The receiver frees a connection record only when the client closes, so the
+    client's FIN must follow the page's last byte promptly. ``half_close`` sends
+    the receiver's own FIN first, as the real module does after every page.
+    """
+
+    def __init__(self, *parts: bytes, half_close: bool) -> None:
+        self._parts = parts
+        self._half_close = half_close
+        self.seconds: float | None = None
+        self.done = threading.Event()
+
+    def __call__(self, connection: socket.socket, _finished: threading.Event) -> None:
+        try:
+            for part in self._parts:
+                connection.sendall(part)
+            last_byte = time.monotonic()
+            if self._half_close:
+                connection.shutdown(socket.SHUT_WR)
+            connection.settimeout(5)
+            while connection.recv(4096):
+                pass
+            self.seconds = time.monotonic() - last_byte
+        finally:
+            self.done.set()
+
+
 class _ReceiverTestCase(TestCase):
     def receiver(self, behavior: Behavior) -> _ScriptedReceiver:
         receiver = _ScriptedReceiver(behavior)
@@ -183,6 +212,41 @@ class TestResets(_ReceiverTestCase):
             fetch_page(receiver.url, trace)
         self.assertEqual(trace.phase, "body")
         self.assertEqual(fetch_outcome(raised.exception), "reset")
+
+
+class TestClientClosesPromptly(_ReceiverTestCase):
+    """aw2sqlite's FIN follows the end of the exchange, never a later timeout."""
+
+    _PROMPT_SECONDS = 0.5
+
+    def assert_closed_within(self, watch: _CloseWatch, seconds: float) -> None:
+        self.assertTrue(watch.done.wait(timeout=5))
+        self.assertIsNotNone(watch.seconds)
+        self.assertLess(watch.seconds, seconds)
+
+    def test_after_a_page_the_receiver_ends_with_its_own_close(self) -> None:
+        watch = _CloseWatch(_HEADERS, _PAGE, half_close=True)
+        receiver = self.receiver(watch)
+        self.assertEqual(fetch_page(receiver.url), _PAGE.decode("utf-8"))
+        self.assert_closed_within(watch, self._PROMPT_SECONDS)
+
+    def test_after_a_content_length_page_on_a_connection_left_open(self) -> None:
+        length = str(len(_PAGE)).encode()
+        for status_line in (b"HTTP/1.0 200 OK", b"HTTP/1.1 200 OK"):
+            with self.subTest(status_line=status_line.decode()):
+                headers = status_line + b"\r\nContent-Length: " + length + b"\r\n\r\n"
+                watch = _CloseWatch(headers, _PAGE, half_close=False)
+                receiver = self.receiver(watch)
+                self.assertEqual(fetch_page(receiver.url), _PAGE.decode("utf-8"))
+                self.assert_closed_within(watch, self._PROMPT_SECONDS)
+
+    def test_after_giving_up_on_a_silent_receiver(self) -> None:
+        self.short_timeouts(read=0.2, total=5.0)
+        watch = _CloseWatch(half_close=False)
+        receiver = self.receiver(watch)
+        with self.assertRaises(TimeoutError):
+            fetch_page(receiver.url)
+        self.assert_closed_within(watch, 0.2 + self._PROMPT_SECONDS)
 
 
 class TestTimeouts(_ReceiverTestCase):

@@ -684,11 +684,17 @@ conservatively:
   `~/.cache/aw2sqlite/locks/`, so `aw2sqlite once`, `aw2sqlite metadata` and the
   `aw2sqlite config` scan wait for a running `aw2sqlite serve` instead of overlapping
   it. They give up with a timeout after 2 minutes. The lock covers processes run by
-  the same user on the same machine. Each request uses a fresh connection with
-  `Connection: close`, so the module can free its socket as soon as it answers.
+  the same user on the same machine.
+- **Connections close as soon as the page ends.** The module has only four
+  connection records, and it frees one only when the client closes its end of the
+  connection, or 29 seconds later. aw2sqlite opens a fresh connection for each
+  request, only once the request is ready to send, and closes it as soon as the page
+  ends, which frees the module's connection record. It never keeps connections open
+  or reuses them.
 - **Every request ends within 10 seconds.** The module reboots itself if its first
-  Live Data response after a boot stays unfinished for 15 seconds and a Live Data
-  connection then ends, so aw2sqlite always closes its connection well before that:
+  Live Data response after a boot is still unfinished when its HTTP TIMEOUT countdown
+  (about 14 seconds) runs out and a Live Data connection then ends, so aw2sqlite
+  always closes its connection well before that:
   it allows 3 seconds to connect, at most 3 seconds of silence between reads, and
   10 seconds for the whole page, even if the page is still trickling in. These
   limits apply to discovery probes too, so a device on port 80 that accepts

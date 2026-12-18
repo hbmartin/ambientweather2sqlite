@@ -2,9 +2,9 @@
 
 The receiver's embedded web server is fragile, so every request to it is
 polite: one request per host at a time, across threads and across aw2sqlite
-processes, a fresh ``Connection: close`` connection per attempt that always
-ends within 10 s, and a cool-off after any transport failure before the next request
-to that host.
+processes, a fresh connection per attempt that is closed as soon as the page
+ends and always within 10 s, and a cool-off after any transport failure before
+the next request to that host.
 """
 
 from __future__ import annotations

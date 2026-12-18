@@ -30,9 +30,10 @@ _STATION_PAGE = (
     Path(__file__).parent / "fixtures" / "livedata_observerip.htm"
 ).read_text(encoding="utf-8")
 _COOLOFF = 10.0
-# The receiver reboots if its first Live Data response after a boot stays
-# unfinished this long and a Live Data connection then ends.
-_RECEIVER_HTTP_TIMEOUT = 15.0
+# The receiver reboots if its first Live Data response after a boot is still
+# unfinished when this countdown runs out and a Live Data connection then ends.
+# Keep every attempt well inside it.
+_RECEIVER_HTTP_TIMEOUT = 14.0
 
 
 def _raised_as(error: BaseException) -> type[BaseException]:
