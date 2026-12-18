@@ -160,7 +160,7 @@ class TestPartialMetadata(TestCase):
     def test_daemon_stops_retrying_missing_labels_and_looks_up_mac_once_per_page(
         self,
     ) -> None:
-        def get(url: str, **_kwargs: object) -> str:
+        def get(url: str, *_args: object, **_kwargs: object) -> str:
             return _UNITS if url.endswith("station.htm") else _LIVE
 
         labels: dict[str, str] = {}
@@ -187,9 +187,9 @@ class TestPartialMetadata(TestCase):
                 rediscovery=self.tracker,
                 interactive=False,
             )
-        self.assertEqual(
-            http.call_count, 27
-        )  # 25 collection pages, two metadata pages.
+        # 25 collection pages and one settings page: the refresh reuses the
+        # collected Live Data page instead of requesting it again.
+        self.assertEqual(http.call_count, 26)
         self.assertEqual(self.mac.call_count, http.call_count)
         self.assertEqual(labels["orphan"], "orphan")
         self.assertEqual(labels["outTemp"], "Outdoor Temperature (degF)")
@@ -454,7 +454,7 @@ class TestDiscoveryPriority(TestCase):
             queued[local.kind].set()
             return original_wait(predicate, timeout)
 
-        def get(_url: str, **_kwargs: object) -> str:
+        def get(_url: str, *_args: object, **_kwargs: object) -> str:
             order.append(local.kind)
             return _LIVE
 

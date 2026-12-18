@@ -194,7 +194,9 @@ class TestStationRediscovery(TestCase):
         self.assertIsNone(tracker.record_failure())
         self.assertEqual(tracker.record_failure(), _NEW_URL)
 
-        mock_find.assert_called_once_with(_MAC, priority="collector")
+        mock_find.assert_called_once_with(
+            _MAC, priority="collector", skip_host="192.168.0.99"
+        )
         self.assertEqual(tracker.current_url, _NEW_URL)
         self.assertEqual(tracker.mac_address, _MAC)
         logger.warning.assert_called_once()
@@ -330,7 +332,9 @@ class TestPersistentReceiverIdentity(TestCase):
             ) as find:
                 restored.record_failure()
                 self.assertEqual(restored.record_failure(), _NEW_URL)
-                find.assert_called_once_with(_MAC, priority="collector")
+                find.assert_called_once_with(
+                    _MAC, priority="collector", skip_host="192.168.0.99"
+                )
             self.assertEqual(
                 json.loads(state_path.read_text())["configured_url"], _OLD_URL
             )

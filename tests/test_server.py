@@ -7,7 +7,7 @@ from http.client import HTTPResponse
 from pathlib import Path
 from typing import Any, cast
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -223,7 +223,7 @@ class TestServer(TestCase):
         ) as mock_get:
             self._get_json("/")
 
-        mock_get.assert_called_once_with(new_url)
+        mock_get.assert_called_once_with(new_url, ANY)
 
     def test_live_data_endpoint_returns_error_for_unreachable_url(self):
         status, body = self._get_error_json("/")

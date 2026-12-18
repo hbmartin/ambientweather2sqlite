@@ -3,7 +3,7 @@
 import sys
 from http.client import HTTPException
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 from urllib.parse import urlsplit
 
 from hypothesis import given
@@ -110,7 +110,7 @@ class TestHttpValidation(TestCase):
             self.assertEqual(station_get(url, auto_retry=True), "page")
         parse.assert_called_once_with(url)
         normalize.assert_called_once_with("bücher.local", bracketed=False)
-        get.assert_called_once_with(url)
+        get.assert_called_once_with(url, ANY)
         dns.assert_not_called()
 
     def test_normalized_hosts_preserve_ipv6_scopes_and_idna_equivalence(self) -> None:

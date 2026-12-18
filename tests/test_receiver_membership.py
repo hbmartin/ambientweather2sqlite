@@ -107,7 +107,7 @@ class TestReceiverMembership(TestCase):
         labels, units = snapshot.display_labels(), dict(snapshot.units)
         tracker = StationRediscovery(RediscoveryConfig(failure_threshold=1), _A, Mock())
 
-        def get(url: str, **_kwargs: object) -> str:
+        def get(url: str, *_args: object, **_kwargs: object) -> str:
             if url == _A:
                 raise TimeoutError
             return _UNITS if url.endswith("station.htm") else _LABELED
@@ -157,7 +157,7 @@ class TestReceiverMembership(TestCase):
         )
         first = True
 
-        def get(url: str, **_kwargs: object) -> str:
+        def get(url: str, *_args: object, **_kwargs: object) -> str:
             nonlocal first
             if first:
                 first = False

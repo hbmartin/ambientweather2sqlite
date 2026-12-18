@@ -301,7 +301,7 @@ class TestSerializedStationRequests(TestCase):
         release = threading.Event()
         calls = 0
 
-        def request(_url: str, **_kwargs: object) -> str:
+        def request(_url: str, *_args: object, **_kwargs: object) -> str:
             nonlocal calls
             calls += 1
             if calls == 1:

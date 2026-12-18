@@ -1,16 +1,27 @@
-"""Fetch one receiver page on a fresh connection, within a hard time limit.
+"""Fetch one receiver page within a hard time limit, recording how far it got.
 
 The receiver reboots itself if the first Live Data response after a boot stays
-unfinished for 15 s and a Live Data connection then ends. aw2sqlite therefore
-gives every attempt short timeouts and ends its connection well before 15 s,
-including a page that keeps trickling in.
+unfinished for 15 s and a Live Data connection then ends, so every attempt ends
+its connection well before 15 s. The receiver also ends a page only by closing
+the connection and sends no Content-Length, so a page cut off mid-way looks like
+a complete response to a generic HTTP client. This client times each phase,
+bounds the whole attempt, and rejects a page that stops before its closing
+``</html>``.
 """
 
 from __future__ import annotations
 
+import errno
 import time
-from http.client import HTTPConnection, HTTPSConnection, IncompleteRead
-from typing import TYPE_CHECKING, Final
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from http.client import (
+    HTTPConnection,
+    HTTPException,
+    HTTPSConnection,
+    IncompleteRead,
+)
+from typing import TYPE_CHECKING, Final, Literal
 from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
@@ -23,12 +34,146 @@ CONNECT_TIMEOUT_SECONDS: Final = 3.0
 # about one second.
 READ_TIMEOUT_SECONDS: Final = 3.0
 # Bound on one attempt from connect to last byte, so aw2sqlite always ends its
-# connection before the receiver's 15 s HTTP TIMEOUT.
+# connection before the receiver's 15 s HTTP TIMEOUT, even for a page that
+# keeps trickling in.
 TOTAL_TIMEOUT_SECONDS: Final = 10.0
 
 _READ_CHUNK_BYTES: Final = 16_384
-# Ask the receiver to close its socket as soon as it has answered.
+# A complete page carries its closing tag within this many trailing bytes.
+_PAGE_TAIL_BYTES: Final = 512
+_PAGE_END: Final = b"</html>"
 _REQUEST_HEADERS: Final = {"Connection": "close", "User-Agent": "aw2sqlite"}
+_UNREACHABLE_ERRNOS: Final = frozenset(
+    {errno.EHOSTUNREACH, errno.EHOSTDOWN, errno.ENETUNREACH, errno.ENETDOWN}
+)
+
+type FetchPhase = Literal["connect", "wait", "body", "done"]
+type FetchOutcome = Literal[
+    "ok", "timeout", "partial", "refused", "reset", "unreachable", "error"
+]
+
+_PHASE_ACTIVITY: Final[dict[FetchPhase, str]] = {
+    "connect": "connecting",
+    "wait": "waiting for a response once connected",
+    "body": "reading the page",
+    "done": "finishing",
+}
+
+
+class IncompletePageError(HTTPException):
+    """The receiver closed the connection before the page was complete."""
+
+
+@dataclass(slots=True)
+class FetchTrace:
+    """How far one attempt got, filled in as it progresses."""
+
+    started_at: datetime = field(init=False)
+    started: float = field(init=False)
+    phase: FetchPhase = "connect"
+    connect_seconds: float | None = None
+    first_byte_seconds: float | None = None
+    total_seconds: float | None = None
+    bytes_received: int = 0
+    status: int | None = None
+
+    def __post_init__(self) -> None:
+        """Start the clock when the attempt is created."""
+        self.started_at = datetime.now(UTC)
+        self.started = time.monotonic()
+
+    def elapsed(self) -> float:
+        """Return seconds since the attempt started."""
+        return time.monotonic() - self.started
+
+    def connected(self) -> None:
+        """Mark the TCP (and TLS) connection as established."""
+        self.connect_seconds = self.elapsed()
+        self.phase = "wait"
+
+    def responded(self, status: int) -> None:
+        """Mark the status line and headers as received."""
+        self.first_byte_seconds = self.elapsed()
+        self.status = status
+        self.phase = "body"
+
+    def finished(self) -> None:
+        """Mark the page as read to the end of the stream."""
+        self.total_seconds = self.elapsed()
+        self.phase = "done"
+
+
+@dataclass(frozen=True, slots=True)
+class FetchRecord:
+    """One finished attempt, ready to store."""
+
+    started_at: datetime
+    host: str
+    path: str
+    priority: str
+    outcome: FetchOutcome
+    phase: FetchPhase
+    connect_seconds: float | None
+    first_byte_seconds: float | None
+    total_seconds: float
+    bytes_received: int
+    status: int | None
+    error: str | None
+
+    @classmethod
+    def from_trace(
+        cls,
+        trace: FetchTrace,
+        *,
+        host: str,
+        url: str,
+        priority: str,
+        error: BaseException | None,
+    ) -> FetchRecord:
+        """Summarize a trace once its attempt has succeeded or failed."""
+        return cls(
+            started_at=trace.started_at,
+            host=host,
+            path=urlsplit(url).path or "/",
+            priority=priority,
+            outcome=fetch_outcome(error),
+            phase=trace.phase,
+            connect_seconds=trace.connect_seconds,
+            first_byte_seconds=trace.first_byte_seconds,
+            total_seconds=(
+                trace.total_seconds
+                if trace.total_seconds is not None
+                else trace.elapsed()
+            ),
+            bytes_received=trace.bytes_received,
+            status=trace.status,
+            error=None if error is None else _describe(error),
+        )
+
+
+def _describe(error: BaseException) -> str:
+    return f"{type(error).__name__}: {error}" if str(error) else type(error).__name__
+
+
+def fetch_outcome(error: BaseException | None) -> FetchOutcome:
+    """Group an attempt's failure the way an outage investigation needs it."""
+    outcome: FetchOutcome
+    match error:
+        case None:
+            outcome = "ok"
+        case IncompletePageError() | IncompleteRead():
+            outcome = "partial"
+        case TimeoutError():
+            outcome = "timeout"
+        case ConnectionRefusedError():
+            outcome = "refused"
+        case ConnectionResetError() | ConnectionAbortedError() | BrokenPipeError():
+            outcome = "reset"
+        case OSError(errno=code) if code in _UNREACHABLE_ERRNOS:
+            outcome = "unreachable"
+        case _:
+            outcome = "error"
+    return outcome
 
 
 def _open_connection(url: str) -> tuple[HTTPConnection, str]:
@@ -55,12 +200,16 @@ def _open_connection(url: str) -> tuple[HTTPConnection, str]:
 def _time_left(deadline: float) -> float:
     """Return the socket timeout for the next step, or give up at the deadline."""
     if (remaining := deadline - time.monotonic()) <= 0:
-        msg = f"Receiver request exceeded {TOTAL_TIMEOUT_SECONDS:g} s"
-        raise TimeoutError(msg)
+        raise TimeoutError
     return min(READ_TIMEOUT_SECONDS, remaining)
 
 
-def _read_body(response: HTTPResponse, sock: socket.socket, deadline: float) -> bytes:
+def _read_body(
+    response: HTTPResponse,
+    sock: socket.socket,
+    deadline: float,
+    trace: FetchTrace,
+) -> bytes:
     """Read to end of stream, one socket read at a time, within the deadline."""
     chunks: list[bytes] = []
     while True:
@@ -68,38 +217,60 @@ def _read_body(response: HTTPResponse, sock: socket.socket, deadline: float) -> 
         if not (chunk := response.read1(_READ_CHUNK_BYTES)):
             return b"".join(chunks)
         chunks.append(chunk)
+        trace.bytes_received += len(chunk)
 
 
-def _exchange(connection: HTTPConnection, target: str, deadline: float) -> bytes:
+def _exchange(connection: HTTPConnection, target: str, trace: FetchTrace) -> bytes:
+    deadline = trace.started + TOTAL_TIMEOUT_SECONDS
     connection.connect()
+    trace.connected()
     # The response keeps using this socket after http.client lets go of it.
     sock = connection.sock
     sock.settimeout(_time_left(deadline))
     connection.request("GET", target, headers=_REQUEST_HEADERS)
     response = connection.getresponse()
     try:
-        body = _read_body(response, sock, deadline)
+        trace.responded(response.status)
+        body = _read_body(response, sock, deadline, trace)
         if response.length:
-            raise IncompleteRead(body, response.length)
+            msg = f"Receiver sent {len(body)} bytes, short of its Content-Length"
+            raise IncompletePageError(msg)
         return body
     finally:
         response.close()
 
 
-def fetch_page(url: str) -> str:
+def _require_complete_page(body: bytes) -> None:
+    if _PAGE_END not in body[-_PAGE_TAIL_BYTES:].lower():
+        msg = (
+            f"Receiver closed the connection after {len(body)} bytes, "
+            "before the page's closing </html>"
+        )
+        raise IncompletePageError(msg)
+
+
+def fetch_page(url: str, trace: FetchTrace | None = None) -> str:
     """GET ``url`` on a fresh ``Connection: close`` connection.
 
     Raises:
-        TimeoutError: connecting or a read went silent, or the whole attempt
-            reached ``TOTAL_TIMEOUT_SECONDS``.
+        TimeoutError: a phase went silent, or the whole attempt ran too long.
+        IncompletePageError: the page ended before its closing tag.
         HTTPException, OSError: any other transport failure.
         ValueError: the URL is unusable or the page is not UTF-8.
 
     """
-    deadline = time.monotonic() + TOTAL_TIMEOUT_SECONDS
+    attempt = trace if trace is not None else FetchTrace()
     connection, target = _open_connection(url)
     try:
-        body = _exchange(connection, target, deadline)
+        body = _exchange(connection, target, attempt)
+    except (TimeoutError,) as error:  # noqa: B013
+        msg = (
+            f"timed out {_PHASE_ACTIVITY[attempt.phase]} "
+            f"({attempt.elapsed():.1f} s, {attempt.bytes_received} bytes received)"
+        )
+        raise TimeoutError(msg) from error
     finally:
         connection.close()
+    attempt.finished()
+    _require_complete_page(body)
     return body.decode("utf-8")

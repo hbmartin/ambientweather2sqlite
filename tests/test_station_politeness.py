@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPException
 from pathlib import Path
 from unittest import TestCase
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 from ambientweather2sqlite import station_http
 from ambientweather2sqlite.exceptions import ReceiverIdentityMismatch
@@ -16,6 +16,7 @@ from ambientweather2sqlite.receiver_fetch import (
     CONNECT_TIMEOUT_SECONDS,
     READ_TIMEOUT_SECONDS,
     TOTAL_TIMEOUT_SECONDS,
+    FetchTrace,
 )
 from ambientweather2sqlite.scanner import probe_weather_station
 from ambientweather2sqlite.station_http import FAILURE_COOLOFF_SECONDS, station_get
@@ -79,15 +80,16 @@ class TestRequestShape(TestCase):
         self.assertLess(TOTAL_TIMEOUT_SECONDS, _RECEIVER_HTTP_TIMEOUT)
         self.assertGreater(FAILURE_COOLOFF_SECONDS, 0)
 
-    def test_every_request_uses_the_bounded_fetch(self) -> None:
+    def test_every_request_is_one_traced_attempt(self) -> None:
         with patch(_GET, return_value=_PAGE) as get:
             self.assertEqual(station_get(_LIVE_URL), _PAGE)
-        get.assert_called_once_with(_LIVE_URL)
+        get.assert_called_once_with(_LIVE_URL, ANY)
+        self.assertIsInstance(get.call_args.args[1], FetchTrace)
 
     def test_discovery_probes_use_the_same_bounded_fetch(self) -> None:
         with patch(_GET, return_value=_STATION_PAGE) as get:
             self.assertEqual(probe_weather_station("192.0.2.10"), _LIVE_URL)
-        get.assert_called_once_with(_LIVE_URL)
+        get.assert_called_once_with(_LIVE_URL, ANY)
 
     def test_connection_failures_reach_callers_as_http_exceptions(self) -> None:
         for error in (ConnectionRefusedError(61, "refused"), OSError("unreachable")):
@@ -197,7 +199,7 @@ class TestGateDuringCooloff(TestCase):
                 msg = "Cool-off sleep was never released"
                 raise AssertionError(msg)
 
-        def get(url: str, **_kwargs: object) -> str:
+        def get(url: str, *_args: object) -> str:
             urls.append(url)
             if len(urls) == 1:
                 raise TimeoutError

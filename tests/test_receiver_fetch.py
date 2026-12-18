@@ -1,16 +1,23 @@
-"""The receiver transport closes every attempt well inside the receiver's 15 s."""
+"""The receiver transport is bounded, traced and rejects cut-off pages."""
 
+import errno
 import socket
 import threading
 import time
 from collections.abc import Callable
-from http.client import HTTPSConnection, IncompleteRead
+from http.client import HTTPException, HTTPSConnection, IncompleteRead
 from pathlib import Path
 from unittest import TestCase
 from unittest.mock import patch
 
 from ambientweather2sqlite import receiver_fetch
-from ambientweather2sqlite.receiver_fetch import fetch_page
+from ambientweather2sqlite.receiver_fetch import (
+    FetchRecord,
+    FetchTrace,
+    IncompletePageError,
+    fetch_outcome,
+    fetch_page,
+)
 
 _PAGE = (Path(__file__).parent / "fixtures" / "livedata_observerip.htm").read_bytes()
 _HEADERS = b"HTTP/1.0 200 OK\r\nContent-Type: text/html\r\n\r\n"
@@ -86,10 +93,17 @@ class _ReceiverTestCase(TestCase):
         self.enterContext(patch.object(receiver_fetch, "TOTAL_TIMEOUT_SECONDS", total))
 
 
-class TestPages(_ReceiverTestCase):
-    def test_close_delimited_page_is_returned(self) -> None:
+class TestCompletePages(_ReceiverTestCase):
+    def test_close_delimited_page_is_returned_with_its_timings(self) -> None:
         receiver = self.receiver(_send(_HEADERS, _PAGE[:1000], _PAGE[1000:]))
-        self.assertEqual(fetch_page(receiver.url), _PAGE.decode("utf-8"))
+        trace = FetchTrace()
+        self.assertEqual(fetch_page(receiver.url, trace), _PAGE.decode("utf-8"))
+        self.assertEqual(trace.phase, "done")
+        self.assertEqual(trace.status, 200)
+        self.assertEqual(trace.bytes_received, len(_PAGE))
+        timings = [trace.connect_seconds, trace.first_byte_seconds, trace.total_seconds]
+        self.assertNotIn(None, timings)
+        self.assertEqual(timings, sorted(timings))  # connect <= first byte <= total
 
     def test_request_asks_the_receiver_to_close_and_names_the_client(self) -> None:
         receiver = self.receiver(_send(_HEADERS, _PAGE))
@@ -105,35 +119,60 @@ class TestPages(_ReceiverTestCase):
         self.assertEqual(headers["user-agent"], "aw2sqlite")
         self.assertEqual(headers["host"], f"127.0.0.1:{receiver.port}")
 
-    def test_a_body_short_of_its_content_length_is_an_incomplete_read(self) -> None:
+    def test_trailing_whitespace_after_the_closing_tag_is_complete(self) -> None:
+        page = b"<HTML><body>ok</body></HTML>\r\n\x00\n"
+        receiver = self.receiver(_send(_HEADERS, page))
+        self.assertEqual(fetch_page(receiver.url), page.decode())
+
+
+class TestCutOffPages(_ReceiverTestCase):
+    def test_a_clean_close_mid_page_is_rejected(self) -> None:
+        receiver = self.receiver(_send(_HEADERS, _PAGE[:2000]))
+        trace = FetchTrace()
+        with self.assertRaisesRegex(IncompletePageError, "after 2000 bytes"):
+            fetch_page(receiver.url, trace)
+        self.assertEqual(trace.bytes_received, 2000)
+        self.assertEqual(trace.phase, "done")
+
+    def test_a_body_short_of_its_content_length_is_rejected(self) -> None:
         headers = (
             b"HTTP/1.0 200 OK\r\nContent-Length: "
             + str(len(_PAGE)).encode()
             + b"\r\n\r\n"
         )
         receiver = self.receiver(_send(headers, _PAGE[:-100]))
-        with self.assertRaises(IncompleteRead):
+        with self.assertRaisesRegex(IncompletePageError, "Content-Length"):
             fetch_page(receiver.url)
 
 
 class TestTimeouts(_ReceiverTestCase):
-    def test_a_connected_receiver_that_never_answers_times_out(self) -> None:
+    def test_a_connected_receiver_that_never_answers_times_out_waiting(
+        self,
+    ) -> None:
         self.short_timeouts(read=0.2, total=5.0)
         receiver = self.receiver(_send_then_stall())
-        started = time.monotonic()
-        with self.assertRaises(TimeoutError):
-            fetch_page(receiver.url)
-        self.assertLess(time.monotonic() - started, 2.0)
+        trace = FetchTrace()
+        with self.assertRaisesRegex(
+            TimeoutError, "waiting for a response once connected"
+        ):
+            fetch_page(receiver.url, trace)
+        self.assertEqual(trace.phase, "wait")
+        self.assertIsNotNone(trace.connect_seconds)
+        self.assertIsNone(trace.first_byte_seconds)
+        self.assertEqual(trace.bytes_received, 0)
 
-    def test_a_page_that_stalls_mid_body_times_out(self) -> None:
+    def test_a_page_that_stalls_mid_body_times_out_reading(self) -> None:
         self.short_timeouts(read=0.2, total=5.0)
         receiver = self.receiver(_send_then_stall(_HEADERS, _PAGE[:500]))
-        started = time.monotonic()
-        with self.assertRaises(TimeoutError):
-            fetch_page(receiver.url)
-        self.assertLess(time.monotonic() - started, 2.0)
+        trace = FetchTrace()
+        with self.assertRaisesRegex(
+            TimeoutError, r"reading the page \(.* s, 500 bytes received\)"
+        ):
+            fetch_page(receiver.url, trace)
+        self.assertEqual(trace.phase, "body")
+        self.assertEqual(trace.status, 200)
 
-    def test_a_trickling_page_is_abandoned_at_the_overall_limit(self) -> None:
+    def test_a_trickling_page_is_abandoned_at_the_overall_deadline(self) -> None:
         self.short_timeouts(read=0.3, total=0.6)
         receiver = self.receiver(_trickle)
         started = time.monotonic()
@@ -141,24 +180,19 @@ class TestTimeouts(_ReceiverTestCase):
             fetch_page(receiver.url)
         self.assertLess(time.monotonic() - started, 2.0)
 
-    def test_reads_never_wait_past_the_overall_limit(self) -> None:
-        with patch.object(receiver_fetch.time, "monotonic", return_value=100.0):
-            self.assertEqual(receiver_fetch._time_left(110.0), 3.0)  # noqa: SLF001
-            self.assertEqual(receiver_fetch._time_left(101.5), 1.5)  # noqa: SLF001
-            with self.assertRaisesRegex(TimeoutError, "exceeded 10 s"):
-                receiver_fetch._time_left(100.0)  # noqa: SLF001
-
-    def test_refused_connection_is_an_os_error(self) -> None:
+    def test_refused_connection_fails_in_the_connect_phase(self) -> None:
         with socket.create_server(("127.0.0.1", 0)) as placeholder:
             port = placeholder.getsockname()[1]
-        with self.assertRaises(ConnectionRefusedError):
-            fetch_page(f"http://127.0.0.1:{port}/livedata.htm")
+        trace = FetchTrace()
+        with self.assertRaises(ConnectionRefusedError) as raised:
+            fetch_page(f"http://127.0.0.1:{port}/livedata.htm", trace)
+        self.assertEqual(trace.phase, "connect")
+        self.assertEqual(fetch_outcome(raised.exception), "refused")
 
 
-class TestInputs(TestCase):
+class TestInputs(_ReceiverTestCase):
     def test_undecodable_page_raises_a_value_error(self) -> None:
-        receiver = _ScriptedReceiver(_send(_HEADERS, b"<html>\xff</html>"))
-        self.addCleanup(receiver.close)
+        receiver = self.receiver(_send(_HEADERS, b"<html>\xff</html>"))
         with self.assertRaises(UnicodeDecodeError):
             fetch_page(receiver.url)
 
@@ -168,10 +202,58 @@ class TestInputs(TestCase):
         )
         self.assertIsInstance(connection, HTTPSConnection)
         self.assertEqual((connection.host, connection.port), ("receiver.local", 8443))
-        self.assertEqual(connection.timeout, 3.0)
         self.assertEqual(target, "/livedata.htm")
+
+    def test_no_read_starts_after_the_overall_deadline(self) -> None:
+        with patch.object(receiver_fetch.time, "monotonic", return_value=100.0):
+            self.assertEqual(receiver_fetch._time_left(110.0), 3.0)  # noqa: SLF001
+            self.assertEqual(receiver_fetch._time_left(101.5), 1.5)  # noqa: SLF001
+            with self.assertRaises(TimeoutError):
+                receiver_fetch._time_left(100.0)  # noqa: SLF001
 
     def test_unusable_urls_are_value_errors(self) -> None:
         for url in ("ftp://192.0.2.10/livedata.htm", "http:///livedata.htm"):
             with self.subTest(url=url), self.assertRaises(ValueError):
                 fetch_page(url)
+
+
+class TestOutcomes(TestCase):
+    def test_failures_are_grouped_for_outage_analysis(self) -> None:
+        cases: list[tuple[BaseException | None, str]] = [
+            (None, "ok"),
+            (IncompletePageError("cut"), "partial"),
+            (IncompleteRead(b"", 10), "partial"),
+            (TimeoutError(), "timeout"),
+            (ConnectionRefusedError(), "refused"),
+            (ConnectionResetError(), "reset"),
+            (BrokenPipeError(), "reset"),
+            (OSError(errno.EHOSTUNREACH, "No route to host"), "unreachable"),
+            (OSError(errno.EHOSTDOWN, "Host is down"), "unreachable"),
+            (OSError(errno.ENETUNREACH, "Network is unreachable"), "unreachable"),
+            (HTTPException("bad status"), "error"),
+            (ValueError("bad"), "error"),
+        ]
+        for error, outcome in cases:
+            with self.subTest(error=repr(error)):
+                self.assertEqual(fetch_outcome(error), outcome)
+
+    def test_record_summarizes_an_unfinished_trace(self) -> None:
+        trace = FetchTrace()
+        trace.connected()
+        record = FetchRecord.from_trace(
+            trace,
+            host="192.0.2.10",
+            url="http://192.0.2.10/livedata.htm?raw=1",
+            priority="collector",
+            error=TimeoutError("timed out waiting"),
+        )
+        self.assertEqual(record.path, "/livedata.htm")
+        self.assertEqual(record.outcome, "timeout")
+        self.assertEqual(record.phase, "wait")
+        self.assertEqual(record.error, "TimeoutError: timed out waiting")
+        self.assertGreaterEqual(record.total_seconds, 0.0)
+        self.assertIsNone(record.first_byte_seconds)
+        bare = FetchRecord.from_trace(
+            trace, host="h", url="http://h", priority="normal", error=TimeoutError()
+        )
+        self.assertEqual((bare.path, bare.error), ("/", "TimeoutError"))
