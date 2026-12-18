@@ -3,7 +3,6 @@
 # The lock helpers are module-private; these tests drive them directly.
 # ruff: noqa: SLF001
 
-import fcntl
 import subprocess
 import sys
 import textwrap
@@ -14,11 +13,16 @@ from pathlib import Path
 from unittest import TestCase
 from unittest.mock import patch
 
+import pytest
+
 from ambientweather2sqlite import station_http
 from ambientweather2sqlite.station_http import (
     _process_lock_directory as unpatched_lock_directory,
 )
 from ambientweather2sqlite.station_http import station_get
+
+# Process locking is POSIX-only; station_http skips it on Windows.
+fcntl = pytest.importorskip("fcntl", reason="process locks use POSIX flock")
 
 _GET = "ambientweather2sqlite.station_http.fetch_page"
 _URL = "http://192.0.2.10/livedata.htm"
