@@ -1,9 +1,16 @@
 """Fetch one receiver page on a fresh connection, within a hard time limit.
 
-The receiver reboots itself if the first Live Data response after a boot stays
-unfinished for 15 s and a Live Data connection then ends. aw2sqlite therefore
-gives every attempt short timeouts and ends its connection well before 15 s,
-including a page that keeps trickling in.
+The receiver reboots itself if the first Live Data response after a boot is
+still unfinished when its HTTP TIMEOUT countdown (about 14 s) runs out and a
+Live Data connection then ends. aw2sqlite therefore gives every attempt short
+timeouts and ends its connection well before that, including a page that keeps
+trickling in.
+
+The receiver also has only four connection records. It frees one only when the
+client closes its end, or 29 s later, so a client that leaves its socket open
+can exhaust them. Each attempt therefore opens its own connection only once the
+request is ready to send, and closes it as soon as the page ends: never use a
+connection pool or keep-alive session for the receiver.
 """
 
 from __future__ import annotations
@@ -23,11 +30,13 @@ CONNECT_TIMEOUT_SECONDS: Final = 3.0
 # about one second.
 READ_TIMEOUT_SECONDS: Final = 3.0
 # Bound on one attempt from connect to last byte, so aw2sqlite always ends its
-# connection before the receiver's 15 s HTTP TIMEOUT.
+# connection well before the receiver's HTTP TIMEOUT countdown runs out.
 TOTAL_TIMEOUT_SECONDS: Final = 10.0
 
 _READ_CHUNK_BYTES: Final = 16_384
-# Ask the receiver to close its socket as soon as it has answered.
+# Connection: close is conventional and harmless; the receiver closes after
+# every page anyway. What frees its connection record is aw2sqlite closing its
+# own end, which fetch_page does as soon as the page ends.
 _REQUEST_HEADERS: Final = {"Connection": "close", "User-Agent": "aw2sqlite"}
 
 
@@ -61,13 +70,18 @@ def _time_left(deadline: float) -> float:
 
 
 def _read_body(response: HTTPResponse, sock: socket.socket, deadline: float) -> bytes:
-    """Read to end of stream, one socket read at a time, within the deadline."""
+    """Read to end of page, one socket read at a time, within the deadline.
+
+    The page ends at end of stream, or once a Content-Length is satisfied, when
+    http.client closes the response (and with it, possibly the socket).
+    """
     chunks: list[bytes] = []
-    while True:
+    while not response.isclosed():
         sock.settimeout(_time_left(deadline))
         if not (chunk := response.read1(_READ_CHUNK_BYTES)):
-            return b"".join(chunks)
+            break
         chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def _exchange(connection: HTTPConnection, target: str, deadline: float) -> bytes:

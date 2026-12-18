@@ -680,11 +680,17 @@ conservatively:
 
 - **One request at a time.** Within one aw2sqlite process, every request to the
   station (collection, metadata, rediscovery probes, and the `GET /` live proxy)
-  waits its turn behind a per-host gate, and each request is sent with
-  `Connection: close` so the module can free its socket as soon as it answers.
+  waits its turn behind a per-host gate.
+- **Connections close as soon as the page ends.** The module has only four
+  connection records, and it frees one only when the client closes its end of the
+  connection, or 29 seconds later. aw2sqlite opens a fresh connection for each
+  request, only once the request is ready to send, and closes it as soon as the page
+  ends, which frees the module's connection record. It never keeps connections open
+  or reuses them.
 - **Every request ends within 10 seconds.** The module reboots itself if its first
-  Live Data response after a boot stays unfinished for 15 seconds and a Live Data
-  connection then ends, so aw2sqlite always closes its connection well before that:
+  Live Data response after a boot is still unfinished when its HTTP TIMEOUT countdown
+  (about 14 seconds) runs out and a Live Data connection then ends, so aw2sqlite
+  always closes its connection well before that:
   it allows 3 seconds to connect, at most 3 seconds of silence between reads, and
   10 seconds for the whole page. Discovery probes during `aw2sqlite config` and DHCP
   rediscovery use the same limits.

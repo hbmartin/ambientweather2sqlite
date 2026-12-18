@@ -23,7 +23,8 @@ Concurrent live requests wait for the host gate and each fetch a fresh page.
 There is no response cache, admission limit, shared-fetch response, or separate
 queue timeout. Waiting collector requests, metadata refreshes, and rediscovery probes pass
 queued API requests; an API request already in progress remains non-preemptible.
-Each receiver request is sent with `Connection: close` and ends within 10
+Each receiver request uses a fresh connection, which aw2sqlite closes as soon as
+the page ends, freeing the module's connection record, and always within 10
 seconds (3 seconds to connect, at most 3 seconds between reads). After a timeout
 or connection failure, no request reaches that host for a 10-second cool-off;
 `GET /` retries a timeout once, after the cool-off and on a new connection, so an
