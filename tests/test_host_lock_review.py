@@ -34,7 +34,11 @@ from ambientweather2sqlite.database import (
 )
 from ambientweather2sqlite.models import AlertConfig, Observation, RecoveryConfig
 from ambientweather2sqlite.recovery import CollectionMonitor
-from ambientweather2sqlite.station_http import _receiver_lock, station_get
+from ambientweather2sqlite.station_http import (
+    STATION_TIMEOUT_SECONDS,
+    _receiver_lock,
+    station_get,
+)
 from tests.thread_helpers import run_worker
 
 _PAGE = '<input name="outTemp" disabled value="72.5">'
@@ -122,10 +126,14 @@ class TestHostLocks(TestCase):
         url = "https://Observer.LOCAL:8443/livedata.htm?raw=1"
         with patch("ambientweather2sqlite.mureq.get", return_value=_PAGE) as get:
             self.assertEqual(station_get(url), _PAGE)
-            get.assert_called_once_with(url, auto_retry=False)
+            get.assert_called_once_with(
+                url, timeout=STATION_TIMEOUT_SECONDS, headers={"Connection": "close"}
+            )
             get.reset_mock()
-            self.assertEqual(station_get(url, timeout=1.5, auto_retry=True), _PAGE)
-            get.assert_called_once_with(url, timeout=1.5, auto_retry=True)
+            self.assertEqual(station_get(url, auto_retry=True), _PAGE)
+            get.assert_called_once_with(
+                url, timeout=STATION_TIMEOUT_SECONDS, headers={"Connection": "close"}
+            )
         for error in (
             TimeoutError("timeout"),
             OSError("network"),

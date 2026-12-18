@@ -16,7 +16,7 @@ from ambientweather2sqlite.http_validation import (
     parse_http_url,
     validate_port,
 )
-from ambientweather2sqlite.station_http import station_get
+from ambientweather2sqlite.station_http import STATION_TIMEOUT_SECONDS, station_get
 
 _MAX_TCP_PORT = 65535
 
@@ -41,7 +41,7 @@ class TestHttpValidation(TestCase):
                         patch("socket.getaddrinfo") as dns,
                         self.assertRaises(HTTPException) as request_error,
                     ):
-                        station_get(url, auto_retry=True, timeout=1.5)
+                        station_get(url, auto_retry=True)
                     self.assertEqual(
                         str(request_error.exception),
                         f"Invalid receiver URL: {diagnostic}",
@@ -105,10 +105,12 @@ class TestHttpValidation(TestCase):
                 wraps=http_validation._normalized_host,  # noqa: SLF001
             ) as normalize,
         ):
-            self.assertEqual(station_get(url, auto_retry=True, timeout=1.5), "page")
+            self.assertEqual(station_get(url, auto_retry=True), "page")
         parse.assert_called_once_with(url)
         normalize.assert_called_once_with("bücher.local", bracketed=False)
-        get.assert_called_once_with(url, auto_retry=True, timeout=1.5)
+        get.assert_called_once_with(
+            url, timeout=STATION_TIMEOUT_SECONDS, headers={"Connection": "close"}
+        )
         dns.assert_not_called()
 
     def test_normalized_hosts_preserve_ipv6_scopes_and_idna_equivalence(self) -> None:

@@ -625,9 +625,7 @@ class TestReceiverConcurrency(TestCase):
             ThreadPoolExecutor(max_workers=1) as executor,
         ):
             with _receiver_lock(_STATION_URL):
-                request = executor.submit(
-                    station_get, "http://192.0.2.11/livedata.htm", timeout=3
-                )
+                request = executor.submit(station_get, "http://192.0.2.11/livedata.htm")
                 self.assertTrue(entered.wait(timeout=2))
                 self.assertEqual(request.result(timeout=2), _PAGE)
 

@@ -15,7 +15,7 @@ from ambientweather2sqlite.cli.commands import main
 from ambientweather2sqlite.configuration import load_config
 from ambientweather2sqlite.daemon import _collect_forever, _fetch_receiver_page
 from ambientweather2sqlite.models import AlertConfig
-from ambientweather2sqlite.station_http import station_get
+from ambientweather2sqlite.station_http import STATION_TIMEOUT_SECONDS, station_get
 
 _INVALID_URLS = (
     "http://",
@@ -212,8 +212,12 @@ class TestReceiverResponseErrors(TestCase):
                 with patch(
                     "ambientweather2sqlite.mureq.get", return_value=_PAGE
                 ) as get:
-                    self.assertEqual(station_get(url, timeout=1.5), _PAGE)
-                get.assert_called_once_with(url, auto_retry=False, timeout=1.5)
+                    self.assertEqual(station_get(url), _PAGE)
+                get.assert_called_once_with(
+                    url,
+                    timeout=STATION_TIMEOUT_SECONDS,
+                    headers={"Connection": "close"},
+                )
 
     def test_malformed_webhook_does_not_stop_retries_or_committed_recovery(
         self,
@@ -267,7 +271,7 @@ class TestReceiverResponseErrors(TestCase):
                         HTTPException, "Invalid receiver URL"
                     ) as raised,
                 ):
-                    station_get(url, auto_retry=True, timeout=1.5)
+                    station_get(url, auto_retry=True)
                 self.assertIsInstance(raised.exception.__cause__, ValueError)
                 dns.assert_not_called()
                 get.assert_not_called()

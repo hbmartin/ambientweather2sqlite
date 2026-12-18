@@ -667,11 +667,42 @@ The daemon continuously fetches live data from your weather station's HTTP endpo
 - Duplicate observations (same timestamp) are silently ignored via `INSERT OR IGNORE`
 - Samples are scheduled against a monotonic clock so intervals do not drift with fetch latency
 - If DHCP moves the station, automatic rediscovery rescans after consecutive failures and verifies the receiver by its learned MAC. See [receiver identity and DHCP rediscovery](#receiver-identity-and-dhcp-rediscovery) for temporary fallback, identity storage, and replacement/reset instructions
-- Failed fetches, including warmup timeouts, wait at least one full polling interval before retrying. Receiver HTTP requests from collection, metadata, discovery, and the live API proxy are serialized by normalized hostname or IP address within the process, including retries. Lock selection performs no DNS lookup. Different host keys, including hostname/IP aliases of the same receiver, can proceed independently; use a consistent address when serialization is required
+- Failed fetches, including warmup timeouts, wait at least one full polling interval before retrying. Receiver HTTP requests from collection, metadata, discovery, and the live API proxy are serialized by normalized hostname or IP address within the process, including retries. Lock selection performs no DNS lookup. Different host keys, including hostname/IP aliases of the same receiver, can proceed independently; use a consistent address when serialization is required. See [being gentle with the station module](#being-gentle-with-the-station-module) for timeouts, cool-offs, and retries
 - Every valid parsed page accepted by the receiver identity check resets consecutive fetch-failure and rediscovery counters, even when readings are unchanged or an insert fails. Unchanged pages still produce no new observation. A failed database insert is logged and does not publish an observation, print a successful recording, or establish stored-data recovery
 - When an `[alerts]` config table is present, a `station_offline` webhook fires after `failure_threshold` consecutive failed collection attempts (default 3), including readable receiver identity mismatches, and a `station_online` webhook fires after the first fresh observation is successfully stored afterward. The online payload's `consecutive_failures` reports the largest uninterrupted failure streak while that offline notification was pending, even when valid pages reset the current counter before storage succeeds. Expected webhook validation and delivery errors are logged without interrupting collection. Each notifier caches validation of its current URL; a malformed URL supplied directly through `AlertConfig` warns once and skips delivery until the URL changes. Replacement URLs are validated again, and transport failures for valid URLs are logged on each failed attempt. If an identity mismatch triggers the offline event, its payload additionally contains `"reason": "identity_mismatch"`; ordinary offline and online payloads are unchanged. The POST body is JSON: `{"event": "station_offline", "station_url": "...", "consecutive_failures": 3, "timestamp": "2026-07-11T12:00:00+00:00"}`
 - Sensor-name mappings, labels, and units are persisted in SQLite. The adjacent `<database_stem>_metadata.json` Datasette sidecar is refreshed when new sensor columns appear and can be regenerated offline after a restore (compatible with the [datasette-pint](https://github.com/simonw/datasette-pint) plugin)
 - Press `Ctrl+C` to stop; on the main thread, `SIGTERM` (used by launchd/systemd/Docker) triggers the same graceful shutdown during startup and collection unless an opaque native handler is already installed (see [monitor shutdown behavior](#embedded-collection-recovery-monitor))
+
+### Being gentle with the station module
+
+The station's network module runs a small embedded web server, so aw2sqlite polls it
+conservatively:
+
+- **One request at a time.** Within one aw2sqlite process, every request to the
+  station (collection, metadata, rediscovery probes, and the `GET /` live proxy)
+  waits its turn behind a per-host gate, and each request is sent with
+  `Connection: close` so the module can free its socket as soon as it answers.
+- **Patient timeout.** Each request waits 15 seconds for the module to answer before
+  giving up, including discovery probes during `aw2sqlite config` and DHCP rediscovery
+  (a device on port 80 that never answers adds up to 15 seconds to a scan).
+- **No back-to-back retries.** After a timeout or connection failure, nothing in the
+  process contacts that host again for 10 seconds. Requests that retry automatically
+  (`GET /` and metadata refreshes) retry a timeout once, after that cool-off and on a
+  new connection; once it has its turn, a live API request can therefore take up to
+  about 40 seconds. The collection loop itself does not retry: it waits a full
+  polling interval.
+
+aw2sqlite can't see other clients of the module, so two things are up to you:
+
+- **Close the module's own Live Data page.** While aw2sqlite is running, don't leave
+  the module's Live Data page open in a browser tab with auto-refresh on (press
+  **Stop Refresh**, or close the tab). Its refreshes go straight to the module and can
+  overlap aw2sqlite's requests. To watch current readings, use aw2sqlite's
+  [`GET /`](#http-json-api) endpoint instead, which shares aw2sqlite's queue.
+- **One-shot commands run in their own process.** `aw2sqlite once`, `aw2sqlite metadata`
+  (without `--offline`), and the `aw2sqlite config` network scan are not queued
+  behind a running `aw2sqlite serve`, so run them sparingly while the daemon is
+  collecting.
 
 ### Receiver identity and DHCP rediscovery
 
@@ -765,6 +796,8 @@ Receiver fetches, retries, and identity verification share a per-host gate.
 Waiting collector requests, including metadata refreshes and rediscovery probes, take priority
 over queued live API requests; each priority class is served in arrival order.
 An API request already in progress is not interrupted, so its HTTP timeout/retry
+(up to about 40 seconds; see
+[being gentle with the station module](#being-gentle-with-the-station-module))
 and verification time can still delay collection. The API continues to fetch a
 fresh response for every request without a response cache or shared fetch.
 Identity checking and persistence are disabled when rediscovery is disabled.

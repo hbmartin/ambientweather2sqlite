@@ -265,7 +265,8 @@ class TestPartialMetadata(TestCase):
                 self.subTest(error=type(error).__name__),
                 patch(
                     "ambientweather2sqlite.station_http.mureq.get",
-                    side_effect=[_LIVE.replace("Outdoor", "Wrong"), error],
+                    # A timeout is retried once after the cool-off.
+                    side_effect=[_LIVE.replace("Outdoor", "Wrong"), error, error],
                 ),
             ):
                 if isinstance(error, ReceiverIdentityMismatch):
@@ -497,4 +498,4 @@ class TestDiscoveryPriority(TestCase):
             "ambientweather2sqlite.scanner.station_get", return_value=_LIVE
         ) as get:
             self.assertEqual(probe_weather_station("192.0.2.10"), _URL)
-        get.assert_called_once_with(_URL, timeout=3, priority="normal")
+        get.assert_called_once_with(_URL, priority="normal")

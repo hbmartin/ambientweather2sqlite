@@ -206,7 +206,7 @@ class TestProbeWeatherStation(TestCase):
             ):
                 self.assertIsNone(probe_weather_station("192.0.2.10"))
                 get.assert_called_once_with(
-                    "http://192.0.2.10/livedata.htm", timeout=3, priority="normal"
+                    "http://192.0.2.10/livedata.htm", priority="normal"
                 )
 
     def test_accepts_all_unavailable_measurements_only_inside_livedata_form(
@@ -236,7 +236,6 @@ class TestProbeWeatherStation(TestCase):
                     )
                     get.assert_called_once_with(
                         "http://192.0.2.10/livedata.htm",
-                        timeout=3,
                         priority="collector",
                     )
 
@@ -267,7 +266,7 @@ class TestProbeWeatherStation(TestCase):
                     "http://192.0.2.10/livedata.htm",
                 )
                 get.assert_called_once_with(
-                    "http://192.0.2.10/livedata.htm", timeout=3, priority="normal"
+                    "http://192.0.2.10/livedata.htm", priority="normal"
                 )
 
     def test_numeric_shortcut_remains_available_for_unknown_fields(self) -> None:
