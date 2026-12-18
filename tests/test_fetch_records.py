@@ -19,7 +19,11 @@ from ambientweather2sqlite.database import (
     inspect_database_migration,
     record_receiver_fetch,
 )
-from ambientweather2sqlite.receiver_fetch import FetchRecord, FetchTrace
+from ambientweather2sqlite.receiver_fetch import (
+    FetchRecord,
+    FetchTrace,
+    ReceiverBusyError,
+)
 from ambientweather2sqlite.station_http import observe_fetches, station_get
 
 _GET = "ambientweather2sqlite.station_http.fetch_page"
@@ -76,11 +80,12 @@ class TestObservers(TestCase):
         with observe_fetches(records.append):
             for error, raised in (
                 (ConnectionRefusedError(61, "refused"), HTTPException),
+                (ReceiverBusyError("Receiver busy"), ReceiverBusyError),
                 (undecodable, HTTPException),
             ):
                 with patch(_GET, side_effect=error), self.assertRaises(raised):
                     station_get(_URL)
-        self.assertEqual([r.outcome for r in records], ["refused", "error"])
+        self.assertEqual([r.outcome for r in records], ["refused", "busy", "error"])
 
     def test_observers_run_after_the_gate_is_released(self) -> None:
         gate_free: list[bool] = []

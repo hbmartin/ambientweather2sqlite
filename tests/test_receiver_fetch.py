@@ -2,6 +2,7 @@
 
 import errno
 import socket
+import struct
 import threading
 import time
 from collections.abc import Callable
@@ -15,6 +16,7 @@ from ambientweather2sqlite.receiver_fetch import (
     FetchRecord,
     FetchTrace,
     IncompletePageError,
+    ReceiverBusyError,
     fetch_outcome,
     fetch_page,
 )
@@ -69,6 +71,22 @@ def _send_then_stall(*parts: bytes) -> Behavior:
         for part in parts:
             connection.sendall(part)
         finished.wait(timeout=10)
+
+    return behavior
+
+
+def _reset_after(*parts: bytes) -> Behavior:
+    """Send ``parts``, give the client time to read them, then reset."""
+
+    def behavior(connection: socket.socket, _finished: threading.Event) -> None:
+        for part in parts:
+            connection.sendall(part)
+        if parts:
+            time.sleep(0.2)
+        # SO_LINGER with a zero timeout makes close() send RST instead of FIN.
+        connection.setsockopt(
+            socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0)
+        )
 
     return behavior
 
@@ -143,6 +161,28 @@ class TestCutOffPages(_ReceiverTestCase):
         receiver = self.receiver(_send(headers, _PAGE[:-100]))
         with self.assertRaisesRegex(IncompletePageError, "Content-Length"):
             fetch_page(receiver.url)
+
+
+class TestResets(_ReceiverTestCase):
+    def test_a_reset_before_any_response_means_the_receiver_is_busy(self) -> None:
+        receiver = self.receiver(_reset_after())
+        trace = FetchTrace()
+        with self.assertRaisesRegex(ReceiverBusyError, "Receiver busy") as raised:
+            fetch_page(receiver.url, trace)
+        self.assertIsInstance(
+            raised.exception.__cause__,
+            (ConnectionResetError, ConnectionAbortedError, BrokenPipeError),
+        )
+        self.assertEqual(trace.phase, "wait")
+        self.assertEqual(fetch_outcome(raised.exception), "busy")
+
+    def test_a_reset_mid_page_is_an_ordinary_reset(self) -> None:
+        receiver = self.receiver(_reset_after(_HEADERS, _PAGE[:500]))
+        trace = FetchTrace()
+        with self.assertRaises(ConnectionResetError) as raised:
+            fetch_page(receiver.url, trace)
+        self.assertEqual(trace.phase, "body")
+        self.assertEqual(fetch_outcome(raised.exception), "reset")
 
 
 class TestTimeouts(_ReceiverTestCase):
@@ -223,6 +263,7 @@ class TestOutcomes(TestCase):
             (None, "ok"),
             (IncompletePageError("cut"), "partial"),
             (IncompleteRead(b"", 10), "partial"),
+            (ReceiverBusyError("busy"), "busy"),
             (TimeoutError(), "timeout"),
             (ConnectionRefusedError(), "refused"),
             (ConnectionResetError(), "reset"),

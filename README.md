@@ -723,7 +723,9 @@ to you:
   the module's Live Data page open in a browser tab with auto-refresh on (press
   **Stop Refresh**, or close the tab). Its refreshes go straight to the module and can
   overlap aw2sqlite's requests. To watch current readings, use aw2sqlite's
-  [`GET /`](#http-json-api) endpoint instead, which shares aw2sqlite's queue.
+  [`GET /`](#http-json-api) endpoint instead, which shares aw2sqlite's queue. If the
+  daemon log shows `Receiver busy`, something else is holding all four of the
+  module's connection records.
 
 ### Receiver request log
 
@@ -738,7 +740,7 @@ patterns can be analyzed with SQL.
 | `started_at` | UTC start of the attempt, in the same text format as `observations.ts` |
 | `host`, `path` | Normalized receiver host and the page requested |
 | `priority` | `collector` (collection, metadata, rediscovery) or `normal` (API and other callers) |
-| `outcome` | `ok`, `timeout`, `partial`, `refused`, `reset`, `unreachable`, or `error` |
+| `outcome` | `ok`, `timeout`, `partial`, `busy`, `refused`, `reset`, `unreachable`, or `error`. `busy` means the module reset the connection right after accepting it, before any response, which it does when all four of its connection records are taken; `reset` is a reset at any other point |
 | `phase` | How far the attempt got: `connect`, `wait` (connected, no response yet), `body`, or `done` |
 | `connect_seconds`, `first_byte_seconds`, `total_seconds` | Seconds from the start until connected, until the response headers arrived, and until the attempt ended; `NULL` for a step never reached |
 | `bytes_received` | Page bytes read |
@@ -748,7 +750,7 @@ patterns can be analyzed with SQL.
 ```sql
 -- Latency of successful Live Data fetches over the last week
 SELECT COUNT(*), ROUND(AVG(total_seconds), 3), MAX(total_seconds),
-       SUM(total_seconds > 2), SUM(total_seconds > 5), SUM(total_seconds > 12)
+       SUM(total_seconds > 2), SUM(total_seconds > 5), SUM(total_seconds > 8)
 FROM receiver_fetches
 WHERE outcome = 'ok' AND path = '/livedata.htm'
   AND started_at >= datetime('now', '-7 days');
@@ -757,6 +759,10 @@ WHERE outcome = 'ok' AND path = '/livedata.htm'
 SELECT started_at, total_seconds, error FROM receiver_fetches
 WHERE outcome = 'timeout' AND phase = 'wait'
 ORDER BY started_at DESC LIMIT 20;
+
+-- Times the module had no connection record free
+SELECT started_at, priority, path FROM receiver_fetches
+WHERE outcome = 'busy' ORDER BY started_at DESC LIMIT 20;
 
 -- Failures by outcome and phase
 SELECT outcome, phase, COUNT(*) FROM receiver_fetches

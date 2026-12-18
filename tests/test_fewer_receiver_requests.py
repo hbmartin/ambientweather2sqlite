@@ -12,6 +12,7 @@ from ambientweather2sqlite import daemon
 from ambientweather2sqlite.database import create_database_if_not_exists
 from ambientweather2sqlite.metadata import CollectedPage, fetch_metadata
 from ambientweather2sqlite.models import ReceiverIdentityState, RediscoveryConfig
+from ambientweather2sqlite.receiver_fetch import ReceiverBusyError
 from ambientweather2sqlite.rediscovery import StationRediscovery, find_station_by_mac
 from ambientweather2sqlite.scanner import scan_port80
 
@@ -95,6 +96,13 @@ class TestFailureBackoff(TestCase):
         with patch(_GET, side_effect=error), patch("builtins.print"):
             daemon._fetch_receiver_page(_URL, logger, interactive=False)
         logger.info.assert_called_once_with("TimeoutError: %s", error)
+
+    def test_a_busy_receiver_is_logged_as_busy(self) -> None:
+        logger = Mock()
+        error = ReceiverBusyError("Receiver busy: it reset the connection")
+        with patch(_GET, side_effect=error), patch("builtins.print"):
+            daemon._fetch_receiver_page(_URL, logger, interactive=False)
+        logger.info.assert_called_once_with("%s\n%s", "ReceiverBusyError", error)
 
 
 class _MetadataTestCase(TestCase):

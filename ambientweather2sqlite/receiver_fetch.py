@@ -43,13 +43,14 @@ _READ_CHUNK_BYTES: Final = 16_384
 _PAGE_TAIL_BYTES: Final = 512
 _PAGE_END: Final = b"</html>"
 _REQUEST_HEADERS: Final = {"Connection": "close", "User-Agent": "aw2sqlite"}
+_RESETS: Final = (ConnectionResetError, ConnectionAbortedError, BrokenPipeError)
 _UNREACHABLE_ERRNOS: Final = frozenset(
     {errno.EHOSTUNREACH, errno.EHOSTDOWN, errno.ENETUNREACH, errno.ENETDOWN}
 )
 
 type FetchPhase = Literal["connect", "wait", "body", "done"]
 type FetchOutcome = Literal[
-    "ok", "timeout", "partial", "refused", "reset", "unreachable", "error"
+    "ok", "timeout", "partial", "busy", "refused", "reset", "unreachable", "error"
 ]
 
 _PHASE_ACTIVITY: Final[dict[FetchPhase, str]] = {
@@ -62,6 +63,14 @@ _PHASE_ACTIVITY: Final[dict[FetchPhase, str]] = {
 
 class IncompletePageError(HTTPException):
     """The receiver closed the connection before the page was complete."""
+
+
+class ReceiverBusyError(HTTPException):
+    """The receiver reset the connection after accepting it, before any response.
+
+    It does this when all four of its connection records are taken, for
+    example by a browser tab or another client that left its connection open.
+    """
 
 
 @dataclass(slots=True)
@@ -163,6 +172,8 @@ def fetch_outcome(error: BaseException | None) -> FetchOutcome:
             outcome = "ok"
         case IncompletePageError() | IncompleteRead():
             outcome = "partial"
+        case ReceiverBusyError():
+            outcome = "busy"
         case TimeoutError():
             outcome = "timeout"
         case ConnectionRefusedError():
@@ -250,11 +261,12 @@ def _require_complete_page(body: bytes) -> None:
 
 
 def fetch_page(url: str, trace: FetchTrace | None = None) -> str:
-    """GET ``url`` on a fresh ``Connection: close`` connection.
+    """GET ``url`` on a fresh connection, closed as soon as the page ends.
 
     Raises:
         TimeoutError: a phase went silent, or the whole attempt ran too long.
         IncompletePageError: the page ended before its closing tag.
+        ReceiverBusyError: the receiver reset the connection before responding.
         HTTPException, OSError: any other transport failure.
         ValueError: the URL is unusable or the page is not UTF-8.
 
@@ -269,6 +281,14 @@ def fetch_page(url: str, trace: FetchTrace | None = None) -> str:
             f"({attempt.elapsed():.1f} s, {attempt.bytes_received} bytes received)"
         )
         raise TimeoutError(msg) from error
+    except _RESETS as error:
+        if attempt.phase != "wait":
+            raise
+        msg = (
+            "Receiver busy: it reset the connection right after accepting it, "
+            "as it does when all four of its connection records are taken"
+        )
+        raise ReceiverBusyError(msg) from error
     finally:
         connection.close()
     attempt.finished()
