@@ -9,21 +9,23 @@ import threading
 import time
 from collections.abc import Callable, Generator, Iterable
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
+from functools import partial
 from http.client import HTTPException
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from types import FrameType
 
 from ambientweather2sqlite.awparser import extract_station_time, extract_values
+from ambientweather2sqlite.receiver_fetch import FetchRecord
 from ambientweather2sqlite.server import Server
 
 from .alerts import AlertNotifier
-from .database import insert_observation
+from .database import insert_observation, record_receiver_fetch
 from .exceptions import InvalidTimestampError, ReceiverIdentityMismatch
 from .ha_discovery import build_discovery_messages
-from .metadata import fetch_metadata
+from .metadata import CollectedPage, fetch_metadata
 from .metadata_refresh import MetadataRefreshState
 from .metadata_snapshot import MetadataSnapshot
 from .models import (
@@ -35,6 +37,7 @@ from .models import (
     LiveData,
     MqttConfig,
     Observation,
+    ReceiverIdentityState,
     RecoveryConfig,
     RediscoveryConfig,
 )
@@ -42,12 +45,15 @@ from .mqtt import MqttError, publish, publish_message
 from .receiver_diagnostics import format_receiver_mismatch
 from .recovery import monitor_collection
 from .rediscovery import StationRediscovery, create_rediscovery
-from .station_http import station_get
+from .station_http import observe_fetches, station_get
 
 # Cap the rotating daemon log so it cannot grow without bound on a
 # long-running deployment: up to 4 files of ~5 MB each (~20 MB total).
 _LOG_MAX_BYTES = 5 * 1024 * 1024
 _LOG_BACKUP_COUNT = 3
+# During an outage, double the wait after each consecutive failed attempt up
+# to this cap, so a long outage costs the receiver one attempt per 10 minutes.
+_MAX_FAILURE_BACKOFF_SECONDS = 600
 
 
 class _JsonFormatter(logging.Formatter):
@@ -122,6 +128,18 @@ def wait_for_next_update(deadline: float, *, show_countdown: bool = True) -> Non
     while (remaining := deadline - time.monotonic()) > 0:
         print(f"\033[KNext update in {math.ceil(remaining)} seconds", end="\r")
         time.sleep(min(1.0, remaining))
+
+
+def failure_backoff_seconds(period_seconds: int, consecutive_failures: int) -> int:
+    """Return the wait after the nth consecutive failure: 1, 2, 4... periods.
+
+    The cap is ten minutes, or the polling interval itself when that is longer.
+    """
+    doublings = min(max(consecutive_failures - 1, 0), 16)
+    return min(
+        period_seconds << doublings,
+        max(period_seconds, _MAX_FAILURE_BACKOFF_SECONDS),
+    )
 
 
 def next_deadline(epoch: float, period_seconds: int, now: float) -> float:
@@ -289,6 +307,7 @@ def _refresh_metadata(  # noqa: PLR0913
     allow_database_seed: Callable[[], bool] | None = None,
     identity_state: IdentityStateReader | None = None,
     metadata_state: MetadataRefreshState | None = None,
+    collected_page: CollectedPage | None = None,
 ) -> bool:
     """Refresh persisted metadata and discovery state after schema changes."""
     state = metadata_state or MetadataRefreshState(labels, column_to_unit)
@@ -303,6 +322,7 @@ def _refresh_metadata(  # noqa: PLR0913
             expected_sensor_names=set(observed_sensor_names),
             on_error=logger.info,
             priority="collector",
+            collected_page=collected_page,
         )
     except (HTTPException, TimeoutError, sqlite3.Error, OSError) as error:
         logger.info("Metadata refresh failed: %s", error)
@@ -353,11 +373,14 @@ def _handle_failed_cycle(  # noqa: PLR0913
     *,
     interactive: bool = True,
     failure_reason: str | None = None,
+    consecutive_failures: int = 1,
 ) -> tuple[str, int]:
-    """Count a failed attempt and wait at least one full polling interval.
+    """Count a failed attempt and back off before the next one.
 
-    Returns the (possibly relocated) live data URL and the number of extra
-    status lines printed for the interactive redraw.
+    The first failure waits one polling interval; each further consecutive
+    failure doubles the wait, up to ten minutes. Returns the (possibly
+    relocated) live data URL and the number of extra status lines printed for
+    the interactive redraw.
     """
     if notifier is not None:
         notifier.record_failure(reason=failure_reason)
@@ -367,9 +390,15 @@ def _handle_failed_cycle(  # noqa: PLR0913
         on_url_change,
         interactive=interactive,
     )
-    now = time.monotonic()
+    delay = failure_backoff_seconds(period_seconds, consecutive_failures)
+    if delay > period_seconds:
+        extra_lines += _status(
+            f"Receiver unavailable after {consecutive_failures} attempts; "
+            f"next attempt in {delay} s",
+            interactive=interactive,
+        )
     wait_for_next_update(
-        now + period_seconds,
+        time.monotonic() + delay,
         show_countdown=interactive,
     )
     return live_data_url, extra_lines
@@ -436,8 +465,11 @@ def _fetch_receiver_page(
         live_data = extract_values(body)
     except (ReceiverIdentityMismatch,):
         raise
-    except (TimeoutError,):
-        logger.info("TimeoutError")
+    except (TimeoutError,) as error:
+        if str(error):
+            logger.info("TimeoutError: %s", error)
+        else:
+            logger.info("TimeoutError")
         lines = (
             _status("Warming up weather station's server...", interactive=True)
             if interactive
@@ -490,6 +522,35 @@ def _collection_page(
     return body, data, lines, None
 
 
+@dataclass(slots=True)
+class _PageIdentity:
+    """Keep one cycle's identity evidence so metadata can reuse its page."""
+
+    verify_identity: IdentityVerifier | None
+    identity_state: IdentityStateReader | None
+    mac: str | None = None
+    identity_before: ReceiverIdentityState | None = field(init=False)
+
+    def __post_init__(self) -> None:
+        """Sample identity before the page is requested."""
+        self.identity_before = (
+            self.identity_state() if self.identity_state is not None else None
+        )
+
+    def verifier(self) -> IdentityVerifier | None:
+        """Return a verifier that records the MAC it confirms, if verifying."""
+        return None if self.verify_identity is None else self._verify
+
+    def _verify(self, url: str) -> str | None:
+        if self.verify_identity is not None:
+            self.mac = self.verify_identity(url)
+        return self.mac
+
+    def page(self, url: str, body: str) -> CollectedPage:
+        """Package the verified page for a metadata refresh in this cycle."""
+        return CollectedPage(url, body, self.mac, self.identity_before)
+
+
 def _metadata_status(metadata: MetadataRefreshState, *, interactive: bool) -> int:
     if interactive and metadata.stale:
         return _status(
@@ -518,12 +579,18 @@ def _collect_forever(  # noqa: PLR0913
     remove_newlines = 0
     epoch = time.monotonic()
     collection_attempt = 0
+    consecutive_failures = 0
     previous_station_time: str | None = None
     previous_live_data: LiveData | None = None
     verify_identity = rediscovery.verify_identity if rediscovery is not None else None
+    identity_state = rediscovery.identity_state if rediscovery is not None else None
     metadata = MetadataRefreshState(labels, column_to_unit, snapshot=metadata_snapshot)
 
-    def refresh_metadata(names: set[str], url: str | None = None) -> bool:
+    def refresh_metadata(
+        names: set[str],
+        url: str | None = None,
+        page: CollectedPage | None = None,
+    ) -> bool:
         return _refresh_metadata(
             database_path,
             url if url is not None else live_data_url,
@@ -533,10 +600,9 @@ def _collect_forever(  # noqa: PLR0913
             mqtt_config,
             observed_sensor_names=names,
             verify_identity=verify_identity,
-            identity_state=rediscovery.identity_state
-            if rediscovery is not None
-            else None,
+            identity_state=identity_state,
             metadata_state=metadata,
+            collected_page=page,
         )
 
     def apply_relocation(new_url: str) -> None:
@@ -560,13 +626,15 @@ def _collect_forever(  # noqa: PLR0913
         collection_attempt += 1
         if interactive:
             clear_lines(remove_newlines)
+        page_identity = _PageIdentity(verify_identity, identity_state)
         body, live_data, remove_newlines, failure_reason = _collection_page(
             live_data_url,
             logger,
             interactive=interactive,
-            verify_identity=verify_identity,
+            verify_identity=page_identity.verifier(),
         )
         if not live_data:
+            consecutive_failures += 1
             live_data_url, extra_lines = _handle_failed_cycle(
                 notifier,
                 rediscovery,
@@ -575,9 +643,11 @@ def _collect_forever(  # noqa: PLR0913
                 period_seconds,
                 interactive=interactive,
                 failure_reason=failure_reason,
+                consecutive_failures=consecutive_failures,
             )
             remove_newlines += extra_lines
             continue
+        consecutive_failures = 0
         _record_fetch_success(notifier, rediscovery)
         metadata.observe(live_data)
         station_time = extract_station_time(body)
@@ -593,7 +663,9 @@ def _collect_forever(  # noqa: PLR0913
             else _store_observation(database_path, live_data, logger)
         )
         metadata.refresh_if_due(
-            collection_attempt, refresh_metadata, force=bool(result.added_sensor_names)
+            collection_attempt,
+            partial(refresh_metadata, page=page_identity.page(live_data_url, body)),
+            force=bool(result.added_sensor_names),
         )
         if stale:
             logger.info("Skipping stale page; station reading unchanged")
@@ -614,6 +686,20 @@ def _collect_forever(  # noqa: PLR0913
             next_deadline(epoch, period_seconds, time.monotonic()),
             show_countdown=interactive,
         )
+
+
+def _fetch_recorder(
+    database_path: str, logger: logging.Logger
+) -> Callable[[FetchRecord], None]:
+    """Store every receiver request attempt in the observations database."""
+
+    def record(fetch: FetchRecord) -> None:
+        try:
+            record_receiver_fetch(database_path, fetch)
+        except (sqlite3.Error, OSError) as error:
+            logger.warning("Failed to record receiver fetch: %s", error)
+
+    return record
 
 
 def start_daemon(  # noqa: PLR0913
@@ -651,6 +737,7 @@ def start_daemon(  # noqa: PLR0913
     try:
         with (
             _sigterm_handler(logger),
+            observe_fetches(_fetch_recorder(database_path, logger)),
             monitor_collection(
                 database_path,
                 recovery_config,

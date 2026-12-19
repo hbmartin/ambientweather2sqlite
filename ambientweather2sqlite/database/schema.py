@@ -16,6 +16,7 @@ from .connection import (
     _TS_COL,
     _connect_database,
 )
+from .fetch_log import RECEIVER_FETCH_TABLE
 from .identifiers import (
     _SENSOR_MAPPING_TABLE,
     _create_sensor_mapping_table,
@@ -152,8 +153,11 @@ def _schema_is_current(
 
 
 def _schema_has_objects(conn: sqlite3.Connection) -> bool:
+    """Detect a legacy schema, ignoring the self-creating receiver request log."""
     row = conn.execute(
-        "SELECT 1 FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' LIMIT 1",
+        "SELECT 1 FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' "
+        "AND tbl_name != ? LIMIT 1",
+        (RECEIVER_FETCH_TABLE,),
     ).fetchone()
     return row is not None
 

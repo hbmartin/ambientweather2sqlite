@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from http.client import HTTPException
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -29,6 +30,20 @@ if TYPE_CHECKING:
 
 from .file_io import atomic_write_json
 from .metadata_snapshot import MetadataSnapshot
+
+
+@dataclass(frozen=True, slots=True)
+class CollectedPage:
+    """A Live Data page the collector already fetched, with its identity evidence.
+
+    ``identity_before`` is sampled before that fetch, so metadata built from the
+    page is checked over the same identity window as a page fetched for it.
+    """
+
+    url: str
+    body: str
+    mac: str | None
+    identity_before: ReceiverIdentityState | None
 
 
 def metadata_path(database_path: str) -> Path:
@@ -112,10 +127,24 @@ def write_metadata_from_database(
     )
 
 
+def _usable_page(
+    page: CollectedPage | None,
+    live_data_url: str,
+    identity_state: IdentityStateReader | None,
+) -> CollectedPage | None:
+    """Reuse a collected page only when it can carry the same identity checks."""
+    if page is None or page.url != live_data_url:
+        return None
+    if identity_state is not None and page.identity_before is None:
+        return None
+    return page
+
+
 def _fetch_update(
     live_data_url: str,
     verify_identity: IdentityVerifier | None,
     priority: RequestPriority,
+    page: CollectedPage | None,
 ) -> tuple[MetadataSnapshot, tuple[str | None, str | None]]:
     evidence: list[str | None] = []
 
@@ -124,9 +153,13 @@ def _fetch_update(
         evidence.append(mac)
         return mac
 
-    live_body = station_get(
-        live_data_url, auto_retry=True, verify_identity=verify, priority=priority
-    )
+    if page is None:
+        live_body = station_get(
+            live_data_url, verify_identity=verify, priority=priority
+        )
+    else:
+        live_body = page.body
+        evidence.append(page.mac)
     names = set(extract_values(live_body))
     labels = {
         name: label
@@ -136,7 +169,6 @@ def _fetch_update(
     units = extract_units(
         station_get(
             urljoin(live_data_url, "station.htm"),
-            auto_retry=True,
             verify_identity=verify,
             priority=priority,
         )
@@ -203,11 +235,22 @@ def fetch_metadata(  # noqa: PLR0913
     expected_sensor_names: Collection[str] = (),
     on_error: Callable[[str], None] | None = None,
     priority: RequestPriority = "normal",
+    collected_page: CollectedPage | None = None,
 ) -> MetadataSnapshot | None:
-    """Authorize the complete fetch before metadata persistence or gap-fill."""
-    before = identity_state() if identity_state is not None else None
+    """Authorize the complete fetch before metadata persistence or gap-fill.
+
+    A ``collected_page`` for the same URL stands in for fetching the Live Data
+    page again, so only the settings page is requested.
+    """
+    page = _usable_page(collected_page, live_data_url, identity_state)
+    if page is not None:
+        before = page.identity_before
+    else:
+        before = identity_state() if identity_state is not None else None
     try:
-        update, response_macs = _fetch_update(live_data_url, verify_identity, priority)
+        update, response_macs = _fetch_update(
+            live_data_url, verify_identity, priority, page
+        )
     except (ReceiverIdentityMismatch,):
         raise
     except (HTTPException, TimeoutError) as error:

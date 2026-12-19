@@ -48,7 +48,9 @@ def _host_ip(url: str) -> str | None:
     return host
 
 
-def _candidate_urls(subnet: str | None, priority: RequestPriority) -> list[str] | None:
+def _candidate_urls(
+    subnet: str | None, priority: RequestPriority, skip_host: str | None
+) -> list[str] | None:
     """Scan the subnet and return probe-confirmed station URLs, or None."""
     try:
         subnet = subnet or detect_local_subnet()
@@ -56,7 +58,9 @@ def _candidate_urls(subnet: str | None, priority: RequestPriority) -> list[str] 
             _MAX_SCAN_ADDRESSES
         ):
             return None
-        open_hosts = scan_port80(subnet)
+        open_hosts = scan_port80(
+            subnet, exclude=(skip_host,) if skip_host is not None else ()
+        )
     except (OSError, TypeError, ValueError):
         return None
     return [
@@ -71,15 +75,18 @@ def find_station_by_mac(
     subnet: str | None = None,
     *,
     priority: RequestPriority = "normal",
+    skip_host: str | None = None,
 ) -> tuple[str, str | None] | None:
     """Scan the LAN and return (live_data_url, mac) for the matching station.
 
     Candidates are matched against ``mac_address`` using the OS neighbor
     cache, which each probe's TCP connection freshly populates. Before identity has been
     established the single-candidate heuristic applies. Once a MAC is known,
-    only a positive identity match permits relocation.
+    only a positive identity match permits relocation. ``skip_host`` is never
+    contacted; pass the current address only when a MAC is known, because the
+    single-candidate heuristic needs to see every station.
     """
-    candidates = _candidate_urls(subnet, priority)
+    candidates = _candidate_urls(subnet, priority, skip_host)
     if not candidates:
         return None
 
@@ -230,7 +237,15 @@ class StationRediscovery:
         return self._rescan()
 
     def _rescan(self) -> str | None:
-        found = find_station_by_mac(self.mac_address, priority="collector")
+        # With a known MAC, finding the station at its current address changes
+        # nothing, so the sweep leaves the struggling receiver alone.
+        found = find_station_by_mac(
+            self.mac_address,
+            priority="collector",
+            skip_host=_host_ip(self.current_url)
+            if self.mac_address is not None
+            else None,
+        )
         if found is None:
             self.logger.info(
                 "Rescan found no matching weather station; keeping %s",

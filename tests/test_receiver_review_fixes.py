@@ -77,7 +77,7 @@ class TestReceiverPriority(TestCase):
                 queued[local.tag].set()
             return original_wait(predicate, timeout)
 
-        def get(url: str, **_kwargs: object) -> str:
+        def get(url: str, *_args: object, **_kwargs: object) -> str:
             order.append(url.rsplit("/", 1)[1])
             return _PAGE
 

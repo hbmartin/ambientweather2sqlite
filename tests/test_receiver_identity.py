@@ -274,7 +274,10 @@ class TestReceiverCollection(TestCase):
             self.assertEqual(tracker.record_failure(), "http://192.0.2.30/livedata.htm")
         self.assertEqual(
             find.call_args_list,
-            [call(None, priority="collector"), call(_MAC_B, priority="collector")],
+            [
+                call(None, priority="collector", skip_host=None),
+                call(_MAC_B, priority="collector", skip_host="192.0.2.20"),
+            ],
         )
         self.assertFalse(receiver_state_path(self.database).exists())
 
@@ -317,12 +320,18 @@ class TestReceiverCollection(TestCase):
         insert.assert_not_called()
         publish.assert_not_called()
         emit.assert_not_called()
-        find.assert_called_once_with(_MAC_A, priority="collector")
+        find.assert_called_once_with(
+            _MAC_A, priority="collector", skip_host="192.0.2.10"
+        )
         self.assertEqual(tracker.consecutive_failures, 3)
         self.assertEqual(notifier.consecutive_failures, 3)
         self.assertEqual(self.mac.call_count, 3)
         post.assert_called_once_with("station_offline", 3, reason="identity_mismatch")
-        self.assertEqual(wait.call_args_list, [call(160, show_countdown=False)] * 3)
+        # Consecutive failures back off: one, two, then four polling periods.
+        self.assertEqual(
+            wait.call_args_list,
+            [call(100 + delay, show_countdown=False) for delay in (60, 120, 240)],
+        )
         self.assertEqual(
             sum("identity mismatch" in str(c) for c in output.call_args_list), 3
         )
@@ -477,6 +486,7 @@ class TestReceiverCollection(TestCase):
             expected_sensor_names={"outTemp"},
             on_error=self.logger.info,
             priority="collector",
+            collected_page=None,
         )
         discovery.assert_called_once()
 
@@ -542,7 +552,7 @@ class TestReceiverCollection(TestCase):
         tracker = self._tracker(_MAC_A)
         checked = []
 
-        def get(_url, **_kwargs: object) -> str:
+        def get(_url, *_args: object, **_kwargs: object) -> str:
             tracker.current_url = _B
             return _PAGE
 
@@ -681,9 +691,7 @@ class TestReceiverProxy(TestCase):
             release = threading.Event()
             server.update_live_data_url(_A)
 
-            def get(
-                _url, *, entered=entered, release=release, **_kwargs: object
-            ) -> str:
+            def get(_url, _trace=None, *, entered=entered, release=release) -> str:
                 entered.set()
                 if not release.wait(timeout=4):
                     raise TimeoutError

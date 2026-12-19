@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING, override
 from urllib.parse import urljoin, urlsplit
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
+
     from .station_http import RequestPriority
 
 from ambientweather2sqlite.awparser import DisabledInputParser, extract_values
@@ -144,6 +146,7 @@ def scan_port80(
     *,
     timeout: float = 0.5,
     workers: int = 100,
+    exclude: Collection[str] = (),
 ) -> list[str]:
     """Scan a subnet for hosts with TCP port 80 open.
 
@@ -151,6 +154,7 @@ def scan_port80(
         subnet: CIDR subnet, e.g. "192.168.0.0/24"
         timeout: Socket connect timeout in seconds
         workers: Number of concurrent scan threads
+        exclude: IP addresses never to connect to
 
     Returns:
         Sorted list of IPs with port 80 open
@@ -160,6 +164,7 @@ def scan_port80(
     if not isinstance(network, ipaddress.IPv4Network):
         msg = "Only IPv4 subnets are supported"
         raise TypeError(msg)
+    skipped = {ipaddress.ip_address(ip) for ip in exclude}
     open_hosts: list[str] = []
 
     def check_host(
@@ -172,7 +177,11 @@ def scan_port80(
         return None
 
     with ThreadPoolExecutor(max_workers=workers) as executor:
-        futures = [executor.submit(check_host, ip) for ip in network.hosts()]
+        futures = [
+            executor.submit(check_host, ip)
+            for ip in network.hosts()
+            if ip not in skipped
+        ]
         open_hosts.extend(
             result for future in as_completed(futures) if (result := future.result())
         )

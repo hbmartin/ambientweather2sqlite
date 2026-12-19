@@ -660,14 +660,14 @@ The daemon continuously fetches live data from your weather station's HTTP endpo
 
 - On an interactive terminal, current readings are displayed as labeled JSON with a live countdown to the next fetch. When stdout is captured (Docker, systemd, launchd, or a redirect), the daemon prints one concise line per cycle instead - the countdown and full-JSON redraw rely on terminal cursor control that would otherwise accumulate as unbounded noise in a log file
 - Configuration loading rejects malformed `live_data_url` and `alerts.webhook_url` values before collection starts. Both require HTTP/HTTPS (scheme capitalization is accepted), a hostname with valid IDNA or IPv6 syntax, and any supplied port must be between 1 and 65535. Numeric port-range errors consistently report `URL port must be between 1 and 65535`; nonnumeric ports, including malformed values such as `abc:70000`, report `Port could not be cast to integer value`. Raw whitespace and ASCII control characters are rejected before parsing can remove them; percent-encoded path/query characters remain supported. Validation performs no DNS lookup or network request and preserves valid URL strings
-- Runtime errors (timeouts, HTTP failures) are logged to `<database_stem>_daemon.log` and the daemon continues running. Invalid receiver URLs and receiver request failures have separate diagnostics; a response that cannot be decoded as UTF-8 is a request failure. That log (and the API server's `<database_stem>_server.log`) uses a size-capped rotating handler (5 MB × 4 files) so it cannot grow without bound
+- Runtime errors (timeouts, HTTP failures) are logged to `<database_stem>_daemon.log` and the daemon continues running. Timeouts name the step that went silent (connecting, waiting for a response once connected, or reading the page) and how many bytes had arrived. Invalid receiver URLs and receiver request failures have separate diagnostics; a response that cannot be decoded as UTF-8 is a request failure, and so is a page cut off before its closing `</html>`. Every request attempt is also recorded in the database (see [receiver request log](#receiver-request-log)). The daemon log (and the API server's `<database_stem>_server.log`) uses a size-capped rotating handler (5 MB × 4 files) so it cannot grow without bound
 - Implausible sensor values (e.g. temperature outside -150..200 range) emit a warning log
 - If a fetch parses zero sensors (e.g. the station page format changed), a warning is logged and nothing is inserted for that interval
 - Stale console pages are skipped: the station only refreshes its readings every few minutes, so polling more often re-serves an identical page. The daemon detects this using the station's own reported observation time (the `Time`-named field on `livedata.htm`, e.g. `CurrTime`): it skips the write when that time has not advanced *and* the sensor values are identical, so a genuine sub-minute update (an unchanged time but changed readings) is still stored. Consoles that expose no such field fall back to skipping when every sensor value matches the last stored reading. This prevents a single unchanged reading from being fabricated into many distinct per-minute observations. Because the reported time carries no timezone or seconds it is used only as a change signal - the stored `ts` remains the collector's wall clock. The first poll after a (re)start has no prior reading, so it always inserts
 - Duplicate observations (same timestamp) are silently ignored via `INSERT OR IGNORE`
 - Samples are scheduled against a monotonic clock so intervals do not drift with fetch latency
 - If DHCP moves the station, automatic rediscovery rescans after consecutive failures and verifies the receiver by its learned MAC. See [receiver identity and DHCP rediscovery](#receiver-identity-and-dhcp-rediscovery) for temporary fallback, identity storage, and replacement/reset instructions
-- Failed fetches, including warmup timeouts, wait at least one full polling interval before retrying. Receiver HTTP requests from collection, metadata, discovery, and the live API proxy are serialized by normalized hostname or IP address within the process, including retries. Lock selection performs no DNS lookup. Different host keys, including hostname/IP aliases of the same receiver, can proceed independently; use a consistent address when serialization is required. See [being gentle with the station module](#being-gentle-with-the-station-module) for timeouts, cool-offs, and retries
+- Failed collection attempts back off: the first failure waits one polling interval, and each further consecutive failure doubles the wait, up to 10 minutes. The next valid page returns collection to its normal schedule. Receiver HTTP requests from collection, metadata, discovery, and the live API proxy are serialized by normalized hostname or IP address, including retries, within the process and across aw2sqlite processes run by the same user. Lock selection performs no DNS lookup. Different host keys, including hostname/IP aliases of the same receiver, can proceed independently; use a consistent address when serialization is required. See [being gentle with the station module](#being-gentle-with-the-station-module) for timeouts, cool-offs, and retries
 - Every valid parsed page accepted by the receiver identity check resets consecutive fetch-failure and rediscovery counters, even when readings are unchanged or an insert fails. Unchanged pages still produce no new observation. A failed database insert is logged and does not publish an observation, print a successful recording, or establish stored-data recovery
 - When an `[alerts]` config table is present, a `station_offline` webhook fires after `failure_threshold` consecutive failed collection attempts (default 3), including readable receiver identity mismatches, and a `station_online` webhook fires after the first fresh observation is successfully stored afterward. The online payload's `consecutive_failures` reports the largest uninterrupted failure streak while that offline notification was pending, even when valid pages reset the current counter before storage succeeds. Expected webhook validation and delivery errors are logged without interrupting collection. Each notifier caches validation of its current URL; a malformed URL supplied directly through `AlertConfig` warns once and skips delivery until the URL changes. Replacement URLs are validated again, and transport failures for valid URLs are logged on each failed attempt. If an identity mismatch triggers the offline event, its payload additionally contains `"reason": "identity_mismatch"`; ordinary offline and online payloads are unchanged. The POST body is JSON: `{"event": "station_offline", "station_url": "...", "consecutive_failures": 3, "timestamp": "2026-07-11T12:00:00+00:00"}`
 - Sensor-name mappings, labels, and units are persisted in SQLite. The adjacent `<database_stem>_metadata.json` Datasette sidecar is refreshed when new sensor columns appear and can be regenerated offline after a restore (compatible with the [datasette-pint](https://github.com/simonw/datasette-pint) plugin)
@@ -678,9 +678,13 @@ The daemon continuously fetches live data from your weather station's HTTP endpo
 The station's network module runs a small embedded web server, so aw2sqlite polls it
 conservatively:
 
-- **One request at a time.** Within one aw2sqlite process, every request to the
-  station (collection, metadata, rediscovery probes, and the `GET /` live proxy)
-  waits its turn behind a per-host gate.
+- **One request at a time.** Every request to the station (collection, metadata,
+  rediscovery probes, and the `GET /` live proxy) waits its turn behind a per-host
+  gate. aw2sqlite processes also take a per-host lock file in
+  `~/.cache/aw2sqlite/locks/`, so `aw2sqlite once`, `aw2sqlite metadata` and the
+  `aw2sqlite config` scan wait for a running `aw2sqlite serve` instead of overlapping
+  it. They give up with a timeout after 2 minutes. The lock covers processes run by
+  the same user on the same machine.
 - **Connections close as soon as the page ends.** The module has only four
   connection records, and it frees one only when the client closes its end of the
   connection, or 29 seconds later. aw2sqlite opens a fresh connection for each
@@ -692,26 +696,91 @@ conservatively:
   (about 14 seconds) runs out and a Live Data connection then ends, so aw2sqlite
   always closes its connection well before that:
   it allows 3 seconds to connect, at most 3 seconds of silence between reads, and
-  10 seconds for the whole page. Discovery probes during `aw2sqlite config` and DHCP
-  rediscovery use the same limits.
+  10 seconds for the whole page, even if the page is still trickling in. These
+  limits apply to discovery probes too, so a device on port 80 that accepts
+  connections but never answers adds 3 seconds to a scan.
 - **No back-to-back retries.** After a timeout or connection failure, nothing in the
-  process contacts that host again for 10 seconds. Requests that retry automatically
-  (`GET /` and metadata refreshes) retry a timeout once, after that cool-off and on a
-  new connection; once it has its turn, a live API request can therefore take up to
-  about 30 seconds. The collection loop itself does not retry: it waits a full
-  polling interval.
+  process contacts that host again for 10 seconds. Only the `GET /` live proxy
+  retries automatically. It retries a timeout once, after that cool-off and on a new
+  connection, so once it has its turn a live API request can take up to about 30
+  seconds. Metadata refreshes don't retry; they are attempted again on a later
+  collection cycle.
+- **Backing off during outages.** The collection loop doesn't retry either. After a
+  failed attempt it waits one polling interval, and each consecutive failure doubles
+  the wait (2, 4, then 8 minutes) up to 10 minutes. A long outage therefore costs
+  the module one request every 10 minutes, and the first valid page returns to the
+  normal schedule. Alerts and rediscovery still count consecutive failed attempts,
+  so with the default `failure_threshold = 3` a `station_offline` alert fires on the
+  third failed attempt, about 3 minutes into an outage.
+- **No duplicate requests.** A metadata refresh during collection reuses the Live
+  Data page collected in that cycle and requests only `station.htm`. Once the
+  receiver's MAC is known, rediscovery scans skip its current address, since
+  finding it there would change nothing.
+- **Complete pages only.** The module ends a page by closing the connection, without
+  a Content-Length, so a page cut off mid-way would otherwise look complete.
+  aw2sqlite rejects a page that doesn't end with `</html>`, or that falls short of a
+  Content-Length it was given, as a partial page. A partial page is logged and
+  recorded, nothing is stored, and the 10-second cool-off applies.
 
-aw2sqlite can't see other clients of the module, so two things are up to you:
+aw2sqlite can't see browsers or other software polling the module, so one thing is up
+to you:
 
 - **Close the module's own Live Data page.** While aw2sqlite is running, don't leave
   the module's Live Data page open in a browser tab with auto-refresh on (press
   **Stop Refresh**, or close the tab). Its refreshes go straight to the module and can
   overlap aw2sqlite's requests. To watch current readings, use aw2sqlite's
-  [`GET /`](#http-json-api) endpoint instead, which shares aw2sqlite's queue.
-- **One-shot commands run in their own process.** `aw2sqlite once`, `aw2sqlite metadata`
-  (without `--offline`), and the `aw2sqlite config` network scan are not queued
-  behind a running `aw2sqlite serve`, so run them sparingly while the daemon is
-  collecting.
+  [`GET /`](#http-json-api) endpoint instead, which shares aw2sqlite's queue. If the
+  daemon log shows `Receiver busy`, something else is holding all four of the
+  module's connection records.
+
+### Receiver request log
+
+`aw2sqlite serve` records every request it makes to the receiver in a
+`receiver_fetches` table in the observations database. That covers collection,
+metadata, rediscovery probes and `GET /`, with one row per attempt (a retry is its
+own row). Successes and failures are both recorded, so fetch latency and outage
+patterns can be analyzed with SQL.
+
+| Column | Meaning |
+|--------|---------|
+| `started_at` | UTC start of the attempt, in the same text format as `observations.ts` |
+| `host`, `path` | Normalized receiver host and the page requested |
+| `priority` | `collector` (collection, metadata, rediscovery) or `normal` (API and other callers) |
+| `outcome` | `ok`, `timeout`, `partial`, `busy`, `refused`, `reset`, `unreachable`, or `error`. `busy` means the module reset the connection right after accepting it, before any response, which it does when all four of its connection records are taken; `reset` is a reset at any other point |
+| `phase` | How far the attempt got: `connect`, `wait` (connected, no response yet), `body`, or `done` |
+| `connect_seconds`, `first_byte_seconds`, `total_seconds` | Seconds from the start until connected, until the response headers arrived, and until the attempt ended; `NULL` for a step never reached |
+| `bytes_received` | Page bytes read |
+| `status` | HTTP status, when a response arrived |
+| `error` | Exception type and message for a failed attempt |
+
+```sql
+-- Latency of successful Live Data fetches over the last week
+SELECT COUNT(*), ROUND(AVG(total_seconds), 3), MAX(total_seconds),
+       SUM(total_seconds > 2), SUM(total_seconds > 5), SUM(total_seconds > 8)
+FROM receiver_fetches
+WHERE outcome = 'ok' AND path = '/livedata.htm'
+  AND started_at >= datetime('now', '-7 days');
+
+-- Connected, then no response at all
+SELECT started_at, total_seconds, error FROM receiver_fetches
+WHERE outcome = 'timeout' AND phase = 'wait'
+ORDER BY started_at DESC LIMIT 20;
+
+-- Times the module had no connection record free
+SELECT started_at, priority, path FROM receiver_fetches
+WHERE outcome = 'busy' ORDER BY started_at DESC LIMIT 20;
+
+-- Failures by outcome and phase
+SELECT outcome, phase, COUNT(*) FROM receiver_fetches
+WHERE outcome != 'ok' GROUP BY outcome, phase ORDER BY COUNT(*) DESC;
+```
+
+The table is created on first use and needs no migration. At the default 60-second
+interval it grows by about 80 MB a year. To trim it, run
+`DELETE FROM receiver_fetches WHERE started_at < datetime('now', '-1 year')`.
+A failure to record an attempt (for example on a read-only database) is logged as a
+warning and never interrupts collection. One-shot commands (`once`, `metadata`,
+`config`) don't record their requests.
 
 ### Receiver identity and DHCP rediscovery
 
@@ -719,7 +788,10 @@ Rediscovery is enabled by default; disable it with `enabled = false` in the
 `[rediscovery]` table. After `failure_threshold` consecutive failures (default 2),
 the collector scans the local IPv4 subnet. Scans run at most once every five
 minutes. Once a MAC is known, relocation requires a positive MAC match; missing
-neighbor-cache information never authorizes switching to another receiver.
+neighbor-cache information never authorizes switching to another receiver. With a
+known MAC, the scan also skips the receiver's current address. Until a MAC is
+known, every address is scanned, because the single-station fallback below needs
+to see every candidate.
 
 A successful collection at the configured URL learns the receiver's MAC from
 the OS neighbor cache. The identity is saved atomically beside the database as

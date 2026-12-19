@@ -94,11 +94,13 @@ class TestIdentityGapFill(TestCase):
         self,
     ) -> None:
         save_receiver_identity(receiver_state_path(self.database), _URL, _MAC)
-        self.mac.side_effect = [_OTHER, None, None, None]
+        # Startup labels, collection, then the refresh's settings page: the
+        # refresh reuses the collected Live Data page and its MAC evidence.
+        self.mac.side_effect = [_OTHER, None, None]
         with (
             patch(
                 "ambientweather2sqlite.station_http.fetch_page",
-                side_effect=[_LIVE, _LIVE, _LIVE, _SETTINGS],
+                side_effect=[_LIVE, _LIVE, _SETTINGS],
             ),
             patch.object(daemon, "wait_for_next_update", side_effect=KeyboardInterrupt),
             patch.object(daemon, "_emit_observation", return_value=0) as emit,
@@ -123,7 +125,7 @@ class TestIdentityGapFill(TestCase):
         self.assertEqual(emit.call_args.args[0], {})
         self.assertEqual(observation.call_args.args[2], {"outHumi": 50.0})
         discovery.assert_not_called()
-        self.assertEqual(self.mac.call_count, 4)
+        self.assertEqual(self.mac.call_count, 3)
 
     def test_conflict_on_either_metadata_response_survives_missing_macs(self) -> None:
         for mismatch_at in (0, 1):

@@ -5,7 +5,7 @@ import tempfile
 from http.client import HTTPException
 from pathlib import Path
 from unittest import TestCase
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 from hypothesis import given
 from hypothesis import strategies as st
@@ -217,7 +217,7 @@ class TestReceiverResponseErrors(TestCase):
                     "ambientweather2sqlite.station_http.fetch_page", return_value=_PAGE
                 ) as get:
                     self.assertEqual(station_get(url), _PAGE)
-                get.assert_called_once_with(url)
+                get.assert_called_once_with(url, ANY)
 
     def test_malformed_webhook_does_not_stop_retries_or_committed_recovery(
         self,
