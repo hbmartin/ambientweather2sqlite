@@ -20,7 +20,7 @@ from .receiver_state import (
     receiver_state_path,
     save_receiver_identity,
 )
-from .scanner import detect_local_subnet, probe_weather_station, scan_port80
+from .scanner import detect_local_subnet, probe_hosts, scan_port80
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -48,26 +48,62 @@ def _host_ip(url: str) -> str | None:
     return host
 
 
-def _candidate_urls(
-    subnet: str | None, priority: RequestPriority, skip_host: str | None
+def _probe_targets(
+    subnet: str | None, current_host: str | None, *, include_current: bool
 ) -> list[str] | None:
-    """Scan the subnet and return probe-confirmed station URLs, or None."""
+    """Return the hosts to HTTP-probe, or None when the subnet can't be scanned.
+
+    The TCP sweep never connects to ``current_host``: a bare connection would
+    reach a receiver that just failed without waiting out its cool-off. With
+    ``include_current`` it is added for an HTTP probe instead, which waits its
+    turn at the host's gate.
+    """
     try:
         subnet = subnet or detect_local_subnet()
-        if ipaddress.ip_network(subnet, strict=False).num_addresses > (
-            _MAX_SCAN_ADDRESSES
-        ):
+        network = ipaddress.ip_network(subnet, strict=False)
+        if network.num_addresses > _MAX_SCAN_ADDRESSES:
             return None
-        open_hosts = scan_port80(
-            subnet, exclude=(skip_host,) if skip_host is not None else ()
+        hosts = scan_port80(
+            subnet, exclude=(current_host,) if current_host is not None else ()
         )
     except (OSError, TypeError, ValueError):
         return None
-    return [
-        url
-        for ip in open_hosts
-        if (url := probe_weather_station(ip, priority=priority))
-    ]
+    if (
+        include_current
+        and current_host is not None
+        and ipaddress.ip_address(current_host) in network
+    ):
+        hosts = [*hosts, current_host]
+    return hosts
+
+
+def _find_known_station(
+    hosts: list[str], mac_address: str, priority: RequestPriority
+) -> tuple[str, str | None] | None:
+    """Probe until a station answers with ``mac_address``, then stop."""
+    matched: list[str] = []
+
+    def is_ours(url: str) -> bool:
+        if (ip := _host_ip(url)) and get_mac_address(ip) == mac_address:
+            matched.append(url)
+            return True
+        return False
+
+    probe_hosts(hosts, priority=priority, until=is_ours)
+    # Once identity is known, an unreadable ARP cache is not evidence that
+    # another device is ours. Retain the identity and retry later.
+    return (matched[0], mac_address) if matched else None
+
+
+def _find_single_station(
+    hosts: list[str], priority: RequestPriority
+) -> tuple[str, str | None] | None:
+    """Before identity is known, relocate only when exactly one station answers."""
+    candidates = probe_hosts(hosts, priority=priority)
+    if len(candidates) != 1:
+        return None
+    url = candidates[0]
+    return url, get_mac_address(ip) if (ip := _host_ip(url)) else None
 
 
 def find_station_by_mac(
@@ -75,38 +111,29 @@ def find_station_by_mac(
     subnet: str | None = None,
     *,
     priority: RequestPriority = "normal",
-    skip_host: str | None = None,
+    current_host: str | None = None,
 ) -> tuple[str, str | None] | None:
     """Scan the LAN and return (live_data_url, mac) for the matching station.
 
-    Candidates are matched against ``mac_address`` using the OS neighbor
-    cache, which each probe's TCP connection freshly populates. Before identity has been
-    established the single-candidate heuristic applies. Once a MAC is known,
-    only a positive identity match permits relocation. ``skip_host`` is never
-    contacted; pass the current address only when a MAC is known, because the
+    Candidates are probed a few at a time and matched against ``mac_address``
+    using the OS neighbor cache, which each probe's TCP connection freshly
+    populates; the scan stops at the first match. Before identity has been
+    established the single-candidate heuristic applies, so every station is
+    probed. Once a MAC is known, only a positive identity match permits
+    relocation.
+
+    ``current_host`` is the receiver's configured address. It never gets a bare
+    TCP connection from the sweep. With a known MAC it isn't contacted at all,
+    since finding the station there would change nothing. Without one it gets
+    an HTTP probe through the gate, after any cool-off, because the
     single-candidate heuristic needs to see every station.
     """
-    candidates = _candidate_urls(subnet, priority, skip_host)
-    if not candidates:
+    hosts = _probe_targets(subnet, current_host, include_current=mac_address is None)
+    if not hosts:
         return None
-
-    macs = {
-        url: mac
-        for url in candidates
-        if (ip := _host_ip(url)) and (mac := get_mac_address(ip))
-    }
     if mac_address is not None:
-        for url, mac in macs.items():
-            if mac == mac_address:
-                return url, mac
-        # Once identity is known, an unreadable ARP cache is not evidence
-        # that another device is ours. Retain the identity and retry later.
-        return None
-
-    if len(candidates) == 1:
-        url = candidates[0]
-        return url, macs.get(url)
-    return None
+        return _find_known_station(hosts, mac_address, priority)
+    return _find_single_station(hosts, priority)
 
 
 @dataclass(slots=True)
@@ -237,14 +264,12 @@ class StationRediscovery:
         return self._rescan()
 
     def _rescan(self) -> str | None:
-        # With a known MAC, finding the station at its current address changes
-        # nothing, so the sweep leaves the struggling receiver alone.
+        # The sweep never opens a bare connection to the struggling receiver;
+        # see find_station_by_mac for when it gets an HTTP probe instead.
         found = find_station_by_mac(
             self.mac_address,
             priority="collector",
-            skip_host=_host_ip(self.current_url)
-            if self.mac_address is not None
-            else None,
+            current_host=_host_ip(self.current_url),
         )
         if found is None:
             self.logger.info(

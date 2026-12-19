@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest import TestCase
 from unittest.mock import MagicMock, Mock, call, patch
 
-from ambientweather2sqlite import daemon
+from ambientweather2sqlite import daemon, station_http
 from ambientweather2sqlite.database import create_database_if_not_exists
 from ambientweather2sqlite.metadata import CollectedPage, fetch_metadata
 from ambientweather2sqlite.models import ReceiverIdentityState, RediscoveryConfig
@@ -201,21 +201,94 @@ class TestRescanLeavesTheKnownReceiverAlone(TestCase):
         self.assertEqual(sock.connect_ex.call_args_list, [call(("10.0.0.2", 80))])
 
     @patch("ambientweather2sqlite.rediscovery.get_mac_address", return_value=None)
-    @patch("ambientweather2sqlite.rediscovery.probe_weather_station", return_value=None)
+    @patch("ambientweather2sqlite.scanner.probe_weather_station", return_value=None)
     @patch("ambientweather2sqlite.rediscovery.scan_port80", return_value=["10.0.0.9"])
     @patch(
         "ambientweather2sqlite.rediscovery.detect_local_subnet",
         return_value="10.0.0.0/24",
     )
-    def test_skip_host_reaches_the_sweep(
-        self, mock_subnet: Mock, scan: Mock, mock_probe: Mock, mock_mac: Mock
+    def test_the_sweep_never_connects_to_the_current_receiver(
+        self, mock_subnet: Mock, scan: Mock, probe: Mock, mock_mac: Mock
     ) -> None:
-        find_station_by_mac(_MAC, skip_host="10.0.0.5")
-        find_station_by_mac(_MAC)
-        self.assertEqual(
-            scan.call_args_list,
-            [
-                call("10.0.0.0/24", exclude=("10.0.0.5",)),
-                call("10.0.0.0/24", exclude=()),
-            ],
+        # (known MAC, current host) -> excluded from the sweep, then HTTP-probed
+        cases = {
+            (_MAC, "10.0.0.5"): (("10.0.0.5",), ["10.0.0.9"]),
+            (None, "10.0.0.5"): (("10.0.0.5",), ["10.0.0.5", "10.0.0.9"]),
+            (None, "192.0.2.5"): (("192.0.2.5",), ["10.0.0.9"]),
+            (_MAC, None): ((), ["10.0.0.9"]),
+        }
+        for (mac, current), (excluded, probed) in cases.items():
+            with self.subTest(mac=mac, current_host=current):
+                scan.reset_mock()
+                probe.reset_mock()
+                find_station_by_mac(mac, current_host=current)
+                scan.assert_called_once_with("10.0.0.0/24", exclude=excluded)
+                self.assertEqual(
+                    sorted(c.args[0] for c in probe.call_args_list), probed
+                )
+
+
+class _FakeClock:
+    """A monotonic clock that only moves when the code under test sleeps."""
+
+    def __init__(self) -> None:
+        self.now = 1_000.0
+        self.sleeps: list[float] = []
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+class TestCollectionTimeoutThroughRediscovery(TestCase):
+    def test_the_failed_receiver_is_left_alone_until_its_cooloff_ends(
+        self,
+    ) -> None:
+        clock = _FakeClock()
+        fetched: list[tuple[str, float]] = []
+
+        def fetch(url: str, *_args: object) -> str:
+            fetched.append((url, clock.now))
+            if len(fetched) == 1:
+                msg = "timed out waiting for a response once connected"
+                raise TimeoutError(msg)
+            return _LIVE
+
+        sock = MagicMock()
+        sock.connect_ex.return_value = 1  # no other device listens on port 80
+        socket_class = MagicMock()
+        socket_class.return_value.__enter__ = lambda _s: sock
+        socket_class.return_value.__exit__ = MagicMock(return_value=False)
+        tracker = StationRediscovery(
+            RediscoveryConfig(failure_threshold=1), _URL, Mock()
         )
+        with (
+            patch.object(station_http, "time", clock),
+            patch.object(station_http, "FAILURE_COOLOFF_SECONDS", 10.0),
+            patch(_GET, side_effect=fetch),
+            patch("ambientweather2sqlite.scanner.socket.socket", socket_class),
+            patch(
+                "ambientweather2sqlite.rediscovery.detect_local_subnet",
+                return_value="192.0.2.8/29",
+            ),
+            patch(
+                "ambientweather2sqlite.rediscovery.get_mac_address", return_value=None
+            ),
+            patch("builtins.print"),
+        ):
+            daemon._fetch_receiver_page(_URL, Mock(), interactive=False)
+            url, _lines = daemon._relocate_if_needed(
+                tracker, _URL, None, interactive=False
+            )
+        connected = {c.args[0][0] for c in sock.connect_ex.call_args_list}
+        self.assertEqual(
+            connected,
+            {"192.0.2.9", "192.0.2.11", "192.0.2.12", "192.0.2.13", "192.0.2.14"},
+        )
+        # The receiver's only contact is an HTTP probe once its cool-off is over.
+        self.assertEqual(fetched, [(_URL, 1_000.0), (_URL, 1_010.0)])
+        self.assertEqual(clock.sleeps, [10.0])
+        self.assertEqual(url, _URL)

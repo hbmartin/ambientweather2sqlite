@@ -29,7 +29,8 @@ between reads, and 10 seconds for the whole page. A page cut off before its clos
 `</html>` is a request failure. After a timeout or connection failure, no
 request reaches that host for a 10-second cool-off. `GET /` retries a timeout
 once, after the cool-off and on a new connection, so an active request can hold
-the gate for about 30 seconds. Other aw2sqlite processes run by the same user
+the gate for about 30 seconds, or about 40 seconds if it first waits out the rest
+of a cool-off left by another caller's failure. Other aw2sqlite processes run by the same user
 also wait for it. That time, plus the shared one-second ARP command budget, can
 delay a waiting collector. See
 [being gentle with the station module](https://github.com/hbmartin/ambientweather2sqlite#being-gentle-with-the-station-module).

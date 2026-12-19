@@ -37,7 +37,11 @@ from ambientweather2sqlite.receiver_state import (
 )
 from ambientweather2sqlite.rediscovery import StationRediscovery, find_station_by_mac
 from ambientweather2sqlite.scanner import probe_weather_station
-from ambientweather2sqlite.station_http import _receiver_lock, station_get
+from ambientweather2sqlite.station_http import (
+    RequestPriority,
+    _receiver_lock,
+    station_get,
+)
 
 _URL = "http://192.0.2.10/livedata.htm"
 _NEW_URL = "http://192.0.2.20/livedata.htm"
@@ -463,13 +467,18 @@ class TestDiscoveryPriority(TestCase):
             return station_get(_URL)
 
         def scan() -> tuple[str, str | None] | None:
-            local.kind = "scan"
             return find_station_by_mac(_MAC, priority="collector")
+
+        def probe_get(url: str, **kwargs: RequestPriority) -> str:
+            # Probes run on the scanner's own worker threads.
+            local.kind = "scan"
+            return station_get(url, **kwargs)
 
         gate.acquire()
         with (
             patch.object(gate._condition, "wait_for", side_effect=wait),
             patch("ambientweather2sqlite.station_http.fetch_page", side_effect=get),
+            patch("ambientweather2sqlite.scanner.station_get", side_effect=probe_get),
             patch(
                 "ambientweather2sqlite.rediscovery.scan_port80",
                 return_value=["192.0.2.10"],

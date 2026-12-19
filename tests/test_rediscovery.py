@@ -1,5 +1,7 @@
 import json
 import tempfile
+import threading
+import time
 from pathlib import Path
 from unittest import TestCase
 from unittest.mock import Mock, patch
@@ -29,7 +31,7 @@ class TestHostIp(TestCase):
 
 
 @patch("ambientweather2sqlite.rediscovery.get_mac_address")
-@patch("ambientweather2sqlite.rediscovery.probe_weather_station")
+@patch("ambientweather2sqlite.scanner.probe_weather_station")
 @patch("ambientweather2sqlite.rediscovery.scan_port80")
 @patch(
     "ambientweather2sqlite.rediscovery.detect_local_subnet",
@@ -51,6 +53,31 @@ class TestFindStationByMac(TestCase):
         }.get
 
         self.assertEqual(find_station_by_mac(_MAC), (_NEW_URL, _MAC))
+
+    def test_known_mac_stops_probing_once_the_station_answers(
+        self,
+        mock_subnet: Mock,
+        mock_scan: Mock,
+        mock_probe: Mock,
+        mock_mac: Mock,
+    ):
+        hosts = [f"192.168.0.{n}" for n in range(150, 162)]
+        mock_scan.return_value = hosts
+        probed: list[str] = []
+        lock = threading.Lock()
+
+        def probe(ip: str, **_kwargs: object) -> str:
+            with lock:
+                probed.append(ip)
+            if ip != "192.168.0.150":
+                time.sleep(0.2)
+            return f"http://{ip}/livedata.htm"
+
+        mock_probe.side_effect = probe
+        mock_mac.side_effect = lambda ip: _MAC if ip == "192.168.0.150" else None
+
+        self.assertEqual(find_station_by_mac(_MAC), (_NEW_URL, _MAC))
+        self.assertLessEqual(len(probed), 6)
 
     def test_refuses_when_readable_macs_do_not_match(
         self,
@@ -195,7 +222,7 @@ class TestStationRediscovery(TestCase):
         self.assertEqual(tracker.record_failure(), _NEW_URL)
 
         mock_find.assert_called_once_with(
-            _MAC, priority="collector", skip_host="192.168.0.99"
+            _MAC, priority="collector", current_host="192.168.0.99"
         )
         self.assertEqual(tracker.current_url, _NEW_URL)
         self.assertEqual(tracker.mac_address, _MAC)
@@ -333,7 +360,7 @@ class TestPersistentReceiverIdentity(TestCase):
                 restored.record_failure()
                 self.assertEqual(restored.record_failure(), _NEW_URL)
                 find.assert_called_once_with(
-                    _MAC, priority="collector", skip_host="192.168.0.99"
+                    _MAC, priority="collector", current_host="192.168.0.99"
                 )
             self.assertEqual(
                 json.loads(state_path.read_text())["configured_url"], _OLD_URL

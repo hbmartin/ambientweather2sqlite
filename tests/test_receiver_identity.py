@@ -275,8 +275,8 @@ class TestReceiverCollection(TestCase):
         self.assertEqual(
             find.call_args_list,
             [
-                call(None, priority="collector", skip_host=None),
-                call(_MAC_B, priority="collector", skip_host="192.0.2.20"),
+                call(None, priority="collector", current_host="192.0.2.10"),
+                call(_MAC_B, priority="collector", current_host="192.0.2.20"),
             ],
         )
         self.assertFalse(receiver_state_path(self.database).exists())
@@ -321,7 +321,7 @@ class TestReceiverCollection(TestCase):
         publish.assert_not_called()
         emit.assert_not_called()
         find.assert_called_once_with(
-            _MAC_A, priority="collector", skip_host="192.0.2.10"
+            _MAC_A, priority="collector", current_host="192.0.2.10"
         )
         self.assertEqual(tracker.consecutive_failures, 3)
         self.assertEqual(notifier.consecutive_failures, 3)

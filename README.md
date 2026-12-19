@@ -146,7 +146,7 @@ Runs the interactive setup wizard. On start, you are offered an automatic networ
 
 1. Detects your local /24 subnet
 2. Scans for devices with port 80 open
-3. Probes each device for a weather station's `livedata.htm` page
+3. Probes each device, up to four at a time, for a weather station's `livedata.htm` page
 
 If the scan finds no stations, you can retry or enter the URL manually. If multiple stations are found, you choose which one to use.
 
@@ -702,9 +702,12 @@ conservatively:
 - **No back-to-back retries.** After a timeout or connection failure, nothing in the
   process contacts that host again for 10 seconds. Only the `GET /` live proxy
   retries automatically. It retries a timeout once, after that cool-off and on a new
-  connection, so once it has its turn a live API request can take up to about 30
-  seconds. Metadata refreshes don't retry; they are attempted again on a later
-  collection cycle.
+  connection. Once it has its turn, a live API request therefore takes up to about
+  30 seconds (a 10-second attempt, the 10-second cool-off, and a 10-second retry).
+  If it gets its turn just after another request to the module failed, it first
+  waits out the rest of that cool-off, so it can take up to about 40 seconds.
+  Metadata refreshes don't retry; they are attempted again on a later collection
+  cycle.
 - **Backing off during outages.** The collection loop doesn't retry either. After a
   failed attempt it waits one polling interval, and each consecutive failure doubles
   the wait (2, 4, then 8 minutes) up to 10 minutes. A long outage therefore costs
@@ -713,9 +716,10 @@ conservatively:
   so with the default `failure_threshold = 3` a `station_offline` alert fires on the
   third failed attempt, about 3 minutes into an outage.
 - **No duplicate requests.** A metadata refresh during collection reuses the Live
-  Data page collected in that cycle and requests only `station.htm`. Once the
-  receiver's MAC is known, rediscovery scans skip its current address, since
-  finding it there would change nothing.
+  Data page collected in that cycle and requests only `station.htm`. A rediscovery
+  scan never opens a bare connection to the receiver's current address. Once the
+  receiver's MAC is known, the scan skips that address entirely, since finding it
+  there would change nothing, and stops as soon as the receiver answers elsewhere.
 - **Complete pages only.** The module ends a page by closing the connection, without
   a Content-Length, so a page cut off mid-way would otherwise look complete.
   aw2sqlite rejects a page that doesn't end with `</html>`, or that falls short of a
@@ -788,10 +792,14 @@ Rediscovery is enabled by default; disable it with `enabled = false` in the
 `[rediscovery]` table. After `failure_threshold` consecutive failures (default 2),
 the collector scans the local IPv4 subnet. Scans run at most once every five
 minutes. Once a MAC is known, relocation requires a positive MAC match; missing
-neighbor-cache information never authorizes switching to another receiver. With a
-known MAC, the scan also skips the receiver's current address. Until a MAC is
-known, every address is scanned, because the single-station fallback below needs
-to see every candidate.
+neighbor-cache information never authorizes switching to another receiver. The
+scan checks up to four devices at a time, and each device gets one request. The
+receiver's current address never gets the port check: a bare connection would
+reach a receiver that just failed before its cool-off ends. With a known MAC, the
+scan skips that address and stops as soon as a device answers with the receiver's
+MAC. Until a MAC is known, every device is probed, the current address included
+(through the usual queue, after its cool-off), because the single-station fallback
+below needs to see every candidate.
 
 A successful collection at the configured URL learns the receiver's MAC from
 the OS neighbor cache. The identity is saved atomically beside the database as
@@ -877,7 +885,7 @@ Receiver fetches, retries, and identity verification share a per-host gate.
 Waiting collector requests, including metadata refreshes and rediscovery probes, take priority
 over queued live API requests; each priority class is served in arrival order.
 An API request already in progress is not interrupted, so its HTTP timeout/retry
-(up to about 30 seconds; see
+(up to about 40 seconds; see
 [being gentle with the station module](#being-gentle-with-the-station-module))
 and verification time can still delay collection. The API continues to fetch a
 fresh response for every request without a response cache or shared fetch.

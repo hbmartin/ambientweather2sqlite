@@ -8,16 +8,20 @@ import socket
 import subprocess
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from http.client import HTTPException
-from typing import TYPE_CHECKING, override
+from typing import TYPE_CHECKING, Final, override
 from urllib.parse import urljoin, urlsplit
 
 if TYPE_CHECKING:
-    from collections.abc import Collection
+    from collections.abc import Callable, Collection, Iterable
 
     from .station_http import RequestPriority
 
 from ambientweather2sqlite.awparser import DisabledInputParser, extract_values
 from ambientweather2sqlite.station_http import station_get
+
+# Hosts probed at once during a scan. Each host still gets a single request,
+# and the per-host gate keeps any one device to one request at a time.
+_PROBE_WORKERS: Final = 4
 
 
 def _is_non_loopback_ipv4(address: object) -> bool:
@@ -247,6 +251,35 @@ def probe_weather_station(
     return None
 
 
+def probe_hosts(
+    ips: Iterable[str],
+    *,
+    priority: RequestPriority = "normal",
+    until: Callable[[str], bool] | None = None,
+) -> list[str]:
+    """Probe hosts for a station page, a few at a time.
+
+    Returns every station URL found, in address order. Once ``until`` accepts a
+    found URL, probes that have not started are cancelled and only that URL is
+    returned; probes already running finish within their own time limit.
+    """
+    ordered = sorted(ips, key=ipaddress.ip_address)
+    found: dict[str, str] = {}
+    with ThreadPoolExecutor(max_workers=_PROBE_WORKERS) as executor:
+        futures = {
+            executor.submit(probe_weather_station, ip, priority=priority): ip
+            for ip in ordered
+        }
+        for future in as_completed(futures):
+            if (url := future.result()) is None:
+                continue
+            if until is not None and until(url):
+                executor.shutdown(cancel_futures=True)
+                return [url]
+            found[futures[future]] = url
+    return [found[ip] for ip in ordered if ip in found]
+
+
 def scan_for_stations(subnet: str | None = None) -> list[str]:
     """Scan the local network for AmbientWeather stations.
 
@@ -272,12 +305,9 @@ def scan_for_stations(subnet: str | None = None) -> list[str]:
         return []
 
     print(f"Found {len(open_hosts)} device(s). Probing for weather stations...")
-    stations: list[str] = []
-
-    for ip in open_hosts:
-        if url := probe_weather_station(ip):
-            stations.append(url)
-            print(f"  Found weather station at {url}")
+    stations = probe_hosts(open_hosts)
+    for url in stations:
+        print(f"  Found weather station at {url}")
 
     if not stations:
         print("No weather stations found.")

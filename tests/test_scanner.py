@@ -1,4 +1,6 @@
 import re
+import threading
+import time
 from http.client import HTTPException
 from pathlib import Path
 from unittest import TestCase
@@ -10,6 +12,7 @@ from ambientweather2sqlite.scanner import (
     _ipv4_candidate,
     _is_non_loopback_ipv4,
     detect_local_subnet,
+    probe_hosts,
     probe_weather_station,
     scan_for_stations,
     scan_port80,
@@ -339,7 +342,7 @@ class TestScanForStations(TestCase):
     @patch("ambientweather2sqlite.scanner.scan_port80")
     def test_returns_found_stations(self, mock_scan, mock_probe):
         mock_scan.return_value = ["192.168.1.1", "192.168.1.2"]
-        mock_probe.side_effect = lambda ip: (
+        mock_probe.side_effect = lambda ip, **_kwargs: (
             f"http://{ip}/livedata.htm" if ip == "192.168.1.1" else None
         )
 
@@ -361,3 +364,68 @@ class TestScanForStations(TestCase):
 
         with self.assertRaisesRegex(OSError, "no route"):
             scan_for_stations()
+
+
+class _SlowProbes:
+    """Stand in for probe_weather_station, counting how many run at once."""
+
+    def __init__(self, seconds: float, instant: frozenset[str] = frozenset()) -> None:
+        self._seconds = seconds
+        self._instant = instant
+        self._lock = threading.Lock()
+        self._running = 0
+        self.peak = 0
+        self.probed: list[str] = []
+        self.priorities: set[str] = set()
+
+    def __call__(self, ip: str, *, priority: str) -> str:
+        with self._lock:
+            self.probed.append(ip)
+            self.priorities.add(priority)
+            self._running += 1
+            self.peak = max(self.peak, self._running)
+        if ip not in self._instant:
+            time.sleep(self._seconds)
+        with self._lock:
+            self._running -= 1
+        return f"http://{ip}/livedata.htm"
+
+
+class TestProbeHosts(TestCase):
+    def test_hosts_are_probed_four_at_a_time_and_returned_in_address_order(
+        self,
+    ) -> None:
+        probes = _SlowProbes(0.2)
+        hosts = [f"10.0.0.{n}" for n in (100, 3, 20, 7, 50, 9, 11, 2)]
+        started = time.monotonic()
+        with patch("ambientweather2sqlite.scanner.probe_weather_station", probes):
+            found = probe_hosts(hosts, priority="collector")
+        elapsed = time.monotonic() - started
+        ordered = sorted(hosts, key=lambda ip: int(ip.rsplit(".", 1)[1]))
+        self.assertEqual(found, [f"http://{ip}/livedata.htm" for ip in ordered])
+        self.assertEqual(sorted(probes.probed), sorted(hosts))  # each host once
+        self.assertEqual(probes.peak, 4)
+        self.assertLess(elapsed, 0.7)  # 8 hosts x 0.2 s, 4 at a time ~ 0.4 s
+        self.assertEqual(probes.priorities, {"collector"})
+
+    def test_until_stops_the_scan_at_the_first_accepted_station(self) -> None:
+        hosts = [f"10.0.0.{n}" for n in range(1, 13)]
+        probes = _SlowProbes(0.2, instant=frozenset({"10.0.0.1"}))
+        wanted = "http://10.0.0.1/livedata.htm"
+        with patch("ambientweather2sqlite.scanner.probe_weather_station", probes):
+            found = probe_hosts(hosts, until=lambda url: url == wanted)
+        self.assertEqual(found, [wanted])
+        # Only probes already running when it matched were allowed to finish.
+        self.assertLessEqual(len(probes.probed), 6)
+
+    def test_hosts_without_a_station_are_left_out(self) -> None:
+        with patch(
+            "ambientweather2sqlite.scanner.probe_weather_station",
+            side_effect=lambda ip, **_kwargs: (
+                f"http://{ip}/livedata.htm" if ip.endswith(".2") else None
+            ),
+        ):
+            self.assertEqual(
+                probe_hosts(["10.0.0.1", "10.0.0.2"], until=lambda _url: False),
+                ["http://10.0.0.2/livedata.htm"],
+            )

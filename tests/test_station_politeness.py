@@ -4,6 +4,8 @@
 # ruff: noqa: SLF001
 
 import threading
+import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPException
 from pathlib import Path
@@ -185,13 +187,22 @@ class TestCooloff(_CooloffTestCase):
         self.assertEqual(station_http._NEXT_REQUEST_AT, {})
 
 
+def _eventually(condition: Callable[[], bool], timeout: float = 2.0) -> bool:
+    """Poll ``condition`` on the real clock until it holds or ``timeout`` passes."""
+    deadline = time.monotonic() + timeout
+    while not condition():
+        if time.monotonic() > deadline:
+            return False
+        threading.Event().wait(0.01)
+    return True
+
+
 class TestGateDuringCooloff(TestCase):
     def test_queued_requests_wait_while_the_holder_sleeps_out_a_failure(
         self,
     ) -> None:
         sleeping = threading.Event()
         wake = threading.Event()
-        queued = threading.Event()
         urls: list[str] = []
 
         def sleep(_seconds: float) -> None:
@@ -206,10 +217,6 @@ class TestGateDuringCooloff(TestCase):
                 raise TimeoutError
             return _PAGE
 
-        def queued_request() -> str:
-            queued.set()
-            return station_get(_SETTINGS_URL)
-
         clock = Mock(
             monotonic=Mock(return_value=1_000.0), sleep=Mock(side_effect=sleep)
         )
@@ -222,9 +229,12 @@ class TestGateDuringCooloff(TestCase):
             first = executor.submit(station_get, _LIVE_URL, auto_retry=True)
             try:
                 self.assertTrue(sleeping.wait(timeout=2))
-                second = executor.submit(queued_request)
-                self.assertTrue(queued.wait(timeout=2))
-                self.assertFalse(wake.wait(timeout=0.05))
+                gate = station_http._receiver_lock(_LIVE_URL)
+                # The first caller holds the gate through its cool-off sleep...
+                self.assertFalse(gate.acquire(blocking=False))
+                second = executor.submit(station_get, _SETTINGS_URL)
+                # ...so the second waits in the gate's queue, not in a sleep.
+                self.assertTrue(_eventually(lambda: len(gate._queues["normal"]) == 1))
                 self.assertEqual(urls, [_LIVE_URL])
             finally:
                 wake.set()
